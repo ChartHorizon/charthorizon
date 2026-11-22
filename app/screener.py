@@ -43,8 +43,9 @@ from local_first_merge import _slug
 
 __all__ = [
     'SCORE_SIGNALS',
-    'SEASONAL_LOOKAHEAD_DAYS',
+    'SEASONAL_HALF_WINDOW_DAYS',
     'SEASONAL_MAX_GAP_DAYS',
+    'SEASONAL_MAX_PAUSE_DAYS',
     'SEASONAL_MAX_WINDOW',
     'SEASONAL_MIN_RUN_DAYS',
     'SEASONAL_MIN_SEASON_DAYS',
@@ -62,6 +63,7 @@ __all__ = [
     '_screener_seasonal_signal',
     '_screener_structure_signal',
     '_seasonal_aggregate_dir',
+    '_seasonal_bridge_pauses',
     '_seasonal_confirmed_votes',
     '_seasonal_curve_direction',
     '_seasonal_direction_at',
@@ -96,7 +98,7 @@ __all__ = [
 #  Three signals, summed into `score` (-3 … +3) by screener_score(). The plain COT
 #  sign was dropped on 2026-08-29 (a constant in structurally-hedged markets).
 #  Each is computed to match the on-chart logic; cot_hedge matches the chart's 6M range:
-#   - seasonal:  3-of-4 confirmation (of the four 5/10/15Y+max curves at least three share a direction, none opposes), read over a short trailing window [today-SEASONAL_WINDOW_DAYS, today] so a season active now OR within the last few days still counts, and only inside a season lasting SEASONAL_MIN_SEASON_DAYS whose curves move SEASONAL_MIN_SEASON_SHARE of their range; else neutral
+#   - seasonal:  3-of-4 confirmation (of the four 5/10/15Y+max curves at least three share a direction, none opposes), each curve judged on the 21 days centred on the day (the slope the Seasonals tab draws there), read over a short trailing window [today-SEASONAL_WINDOW_DAYS, today] so a season active now OR within the last few days still counts, a pause of up to SEASONAL_MAX_PAUSE_DAYS inside a season bridged, and only inside a season lasting SEASONAL_MIN_SEASON_DAYS whose curves move SEASONAL_MIN_SEASON_SHARE of their range; else neutral
 #   - cot_hedge: latest net vs midpoint of the trailing 6M window     [COT Hedging Program]
 #   - structure: front contract > next contract = premium (backwardation) — read off the
 #                same calendar_spread_series the chart pane draws (volume-led front),
@@ -130,31 +132,43 @@ def _cot_net(row):
 SEASONAL_WINDOWS = (5, 10, 15)
 SEASONAL_MAX_WINDOW = 100   # 'max' curve: large enough to use every available year
 
-# The seasonal direction is gated in TWO steps (see _seasonal_gated_sequence):
+# Each curve's direction on a day is judged on the SEASONAL_HALF_WINDOW_DAYS either side of it
+# (_seasonal_direction_at): the slope the Seasonals tab draws through that day. Until 2026-11-19
+# it was judged on the 21 days AHEAD of the day, which ran every season half a window early at
+# both ends: on while the curves were still falling into the low, off ten days before the top.
+# Coffee read neutral on Nov 19 in the middle of its November rise, all four curves climbing for
+# another nine days; measured board-wide, 464 days sat just past a season's end with three or
+# more curves still going its way, and 187 days in a season's first week had them going against
+# it. Centred: 198 and 24.
+#
+# The direction is then gated in steps (see _seasonal_gated_sequence):
 #
 # (1) Flicker filter — SEASONAL_MIN_RUN_DAYS. The raw 3-of-4 day-of-year vote can
-#     briefly flicker directional a day or two BEFORE the genuine seasonal run begins
-#     (the forward 21-day window in _seasonal_curve_direction catches a tiny pre-move),
-#     then drop back to neutral, then the sustained run starts. A raw run shorter than
-#     SEASONAL_MIN_RUN_DAYS is treated as noise and dropped, so such a pre-flicker can
-#     never become the onset. This is what removes the "Vorlauf": the signal turns on
-#     on the day the genuine run begins, never a few days early. (A noise filter on raw
-#     runs only; how long a season must last is step 3.)
+#     briefly flicker directional for a day or two before the genuine run begins, then
+#     drop back to neutral. A raw run shorter than SEASONAL_MIN_RUN_DAYS is treated as
+#     noise and dropped, so such a flicker can never become the onset (no "Vorlauf").
+#     (A noise filter on raw runs only; how long a season must last is step 4.)
 #
-# (2) Trailing-window smear — SEASONAL_WINDOW_DAYS. The surviving (confirmed) direction
+# (2) Pause bridge — SEASONAL_MAX_PAUSE_DAYS. Two runs of the same direction with no more
+#     than this many neutral days between them are one season, pause included: one of the
+#     curves dips for a few days and the 3-of-4 vote lapses while the others carry on. The
+#     Nasdaq rises from mid-May to mid-July with its 15Y curve dipping around Jun 10; split
+#     there, each half fell just under the share gate and the whole season vanished. A turn
+#     (an opposite run) is never bridged.
+#
+# (3) Trailing-window smear — SEASONAL_WINDOW_DAYS. The surviving (confirmed) direction
 #     is carried FORWARD over this many days: a market still reads directional for a few
 #     days after its confirmed run goes neutral. Backward-looking window, so it only ever
 #     EXTENDS a run's tail (keeps a season "active now OR just rolled off within the last
-#     few days") and never pulls an onset earlier. It also bridges a one/two-day neutral
-#     dip inside a season. Soybean oil (3-of-4 run ends a day or two before today) is the
-#     motivating keep-alive case.
+#     few days") and never pulls an onset earlier. With the centred judgement the run ends
+#     a few days short of the top, and the smear carries it there.
 #
-# (3) Season gate — SEASONAL_MIN_SEASON_DAYS and SEASONAL_MIN_SEASON_SHARE. Only long, distinct
+# (4) Season gate — SEASONAL_MIN_SEASON_DAYS and SEASONAL_MIN_SEASON_SHARE. Only long, distinct
 #     seasons count (operator decision 2026-09-12: "nur längere und markante Seasonals, die 1-2
 #     Wochen oder länger bestehen"). A season is one run of the smeared sequence, the span the
 #     screener badge shows, tail included. It must last SEASONAL_MIN_SEASON_DAYS, and its curves
-#     must move by SEASONAL_MIN_SEASON_SHARE of their own yearly range, from its first confirmed
-#     day to the end of its last day's forward window: the leg the Seasonals tab draws, measured
+#     must move by SEASONAL_MIN_SEASON_SHARE of their own yearly range, across the windows its
+#     first and last confirmed days were judged on: the leg the Seasonals tab draws, measured
 #     against the scale that tab draws it on. A season failing either is removed with the votes
 #     that seed it, as if they had never been cast. A season that passes stays exactly as it was,
 #     except where a removed opposite season had been cancelling its first or last days.
@@ -162,7 +176,8 @@ SEASONAL_MIN_RUN_DAYS = 3   # a raw run must hold >= this many days to count as 
 SEASONAL_WINDOW_DAYS = 3
 SEASONAL_MIN_SEASON_DAYS = 14
 SEASONAL_MIN_SEASON_SHARE = 0.25
-SEASONAL_LOOKAHEAD_DAYS = 21   # the forward window _seasonal_curve_direction judges a day on
+SEASONAL_HALF_WINDOW_DAYS = 10   # a day is judged on the 21 days centred on it (_seasonal_direction_at)
+SEASONAL_MAX_PAUSE_DAYS = 7      # neutral days between two same-direction runs that still make one season
 
 # A year with a hole longer than this between two of its bars is left out of every seasonal curve:
 # the hole is flat-filled, so it draws a season that never traded (platinum 2006-2007 carry 63-day
@@ -265,7 +280,8 @@ def _seasonal_path(curve, start, days):
     year's drift is taken off the curve's own ends, carried on at December's last slope. Read
     wrapped, a forward window over the year end compared December with January and voted the
     year's whole drift as a December season: 73 points "down" in 21 days on cocoa's 5Y curve,
-    with all four curves agreeing."""
+    with all four curves agreeing. A negative `start` reads back into last year's December the
+    same way (floor division), which the centred window needs in early January."""
     n = len(curve)
     carry = 2 * curve[-1] - curve[-2] - curve[0]
     return [curve[i % n] + (i // n) * carry for i in range(start, start + days + 1)]
@@ -282,14 +298,13 @@ def _seasonal_min_move(curve):
 
 def _seasonal_curve_direction(curve, cur):
     """+1 / -1 if a significant seasonal trend is genuinely UNDERWAY at day-of-year
-    `cur`, else 0. The signal is evaluated strictly on the forward window
-    [cur, cur+21]: it fires only when the move over the NEXT 21 days from today is
-    both large enough and consistent. No anticipation buffer -- it no longer fires
-    before a trend window begins ("davor", the old +3-day starts_soon) nor lingers
-    once the move has already happened ("dahinter", the old active-window tail /
-    ends_soon bonus). Move is scaled to the curve's own yearly range (with a floor),
-    so flat years never fire. A window over the year end reads on into next January
-    (_seasonal_path)."""
+    `cur`, else 0: the move over the window centred on `cur`
+    [cur - SEASONAL_HALF_WINDOW_DAYS, cur + SEASONAL_HALF_WINDOW_DAYS] is both large enough
+    and consistent. That is the slope the Seasonals tab draws through the day. Not the
+    window AHEAD of it: that one ran half a window early at both ends -- on while the curve
+    was still falling into its low, off ten days before its top (see the SEASONAL_* comment).
+    Move is scaled to the curve's own yearly range (with a floor), so flat years never fire.
+    A window over the year end reads on across Dec 31 in either direction (_seasonal_path)."""
     return _seasonal_direction_at(curve, cur, _seasonal_min_move(curve))
 
 
@@ -300,7 +315,7 @@ def _seasonal_direction_at(curve, cur, min_move):
     if min_move is None:
         return 0
     min_consistency = 0.62
-    path = _seasonal_path(curve, cur, SEASONAL_LOOKAHEAD_DAYS)
+    path = _seasonal_path(curve, cur - SEASONAL_HALF_WINDOW_DAYS, 2 * SEASONAL_HALF_WINDOW_DAYS)
     move = path[-1] - path[0]
     if abs(move) < min_move:
         return 0
@@ -514,6 +529,24 @@ def _seasonal_confirmed_votes(raw, min_run=SEASONAL_MIN_RUN_DAYS):
     return conf
 
 
+def _seasonal_bridge_pauses(conf):
+    """Pause bridge: two runs of the same direction with at most SEASONAL_MAX_PAUSE_DAYS neutral
+    days between them become one run, the pause filled with their direction. A run next to an
+    opposite one is never joined to it. Measured around the year wrap, like _seasonal_runs.
+    Returns a new list."""
+    n = len(conf)
+    out = list(conf)
+    runs = _seasonal_runs(conf)
+    if len(runs) < 2:
+        return out
+    for (start, length, v), (nxt, _, nv) in zip(runs, runs[1:] + runs[:1]):
+        gap = (nxt - (start + length)) % n
+        if v == nv and 0 < gap <= SEASONAL_MAX_PAUSE_DAYS:
+            for off in range(gap):
+                out[(start + length + off) % n] = v
+    return out
+
+
 def _seasonal_smear(conf):
     """Trailing-window smear: day d reads a direction when some day of
     [d - SEASONAL_WINDOW_DAYS, d] voted it and none voted the other way."""
@@ -531,14 +564,15 @@ def _seasonal_smear(conf):
 
 
 def _seasonal_season_share(curves, first, last, direction):
-    """How distinct a season is: each curve's move in the season's direction, from its first
-    confirmed day to the end of its last confirmed day's forward window, as a share of that
-    curve's yearly range, averaged over the curves. 1.0 spans the whole Seasonals chart; a
+    """How distinct a season is: each curve's move in the season's direction, from the start of
+    the window its first confirmed day was judged on to the end of its last one's, as a share of
+    that curve's yearly range, averaged over the curves. 1.0 spans the whole Seasonals chart; a
     wiggle on a trending curve is a few hundredths."""
     shares = []
     for curve in curves:
         rng = max(curve) - min(curve)
-        path = _seasonal_path(curve, first, last - first + SEASONAL_LOOKAHEAD_DAYS)
+        path = _seasonal_path(curve, first - SEASONAL_HALF_WINDOW_DAYS,
+                              last - first + 2 * SEASONAL_HALF_WINDOW_DAYS)
         shares.append((path[-1] - path[0]) * direction / rng if rng > 0 else 0.0)
     return sum(shares) / len(shares) if shares else 0.0
 
@@ -566,14 +600,17 @@ def _seasonal_drop_minor_seasons(conf, curves):
 def _seasonal_gated_sequence(curves):
     """365-day direction sequence (+1 / -1 / 0) -- the canonical seasonal direction by
     day-of-year, shared by the screener signal, the Weekly-Outlook event, and the
-    content-bot backfill. Three gates (see the SEASONAL_* comment above):
+    content-bot backfill. Each curve votes on the window centred on the day
+    (_seasonal_direction_at), then four gates (see the SEASONAL_* comment above):
       1. Flicker filter -- raw 3-of-4 runs shorter than SEASONAL_MIN_RUN_DAYS are dropped,
          so a one/two-day pre-run flicker never becomes the onset (no Vorlauf).
-      2. Trailing smear -- the surviving (confirmed) direction is carried forward over a
+      2. Pause bridge -- two runs of one direction at most SEASONAL_MAX_PAUSE_DAYS apart are
+         one season, so a curve dipping for a few days does not split it.
+      3. Trailing smear -- the surviving (confirmed) direction is carried forward over a
          [d - SEASONAL_WINDOW_DAYS, d] window, so a season active now OR just rolled off
          within the last few days still counts. The window is backward-looking, so it only
          extends a confirmed run's tail and never pulls an onset earlier.
-      3. Season gate -- a season shorter than SEASONAL_MIN_SEASON_DAYS, or fainter than
+      4. Season gate -- a season shorter than SEASONAL_MIN_SEASON_DAYS, or fainter than
          SEASONAL_MIN_SEASON_SHARE of its curves' range, does not count at all.
     All-zero when there are fewer than four distinct curves."""
     n = 365
@@ -582,7 +619,7 @@ def _seasonal_gated_sequence(curves):
     moves = [_seasonal_min_move(c) for c in curves]       # _seasonal_aggregate_dir, per day
     raw = [_seasonal_vote([_seasonal_direction_at(c, d, m) for c, m in zip(curves, moves)])
            for d in range(n)]
-    conf = _seasonal_confirmed_votes(raw)
+    conf = _seasonal_bridge_pauses(_seasonal_confirmed_votes(raw))
     return _seasonal_smear(_seasonal_drop_minor_seasons(conf, curves))
 
 
@@ -598,10 +635,11 @@ def _seasonal_signal_at(curves, doy):
 def _screener_seasonal_signal(seasonal_history, curves=None):
     """Tightened seasonal filter (quality > quantity). Builds the distinct 5/10/15Y + max
     seasonal curves and combines three gates (via _seasonal_gated_sequence): (1) the 3-of-4
-    rule -- at least three of the four INDEPENDENT curves share a direction and none points
-    the opposite way; (2) the flicker filter (SEASONAL_MIN_RUN_DAYS) -- that aligned
-    direction must hold for a sustained run, not a one/two-day blip, so the signal never
-    fires a few days early; and (3) the season gate -- only a season lasting
+    rule -- at least three of the four INDEPENDENT curves share a direction, each judged on
+    the window centred on the day, and none points the opposite way; (2) the flicker filter
+    (SEASONAL_MIN_RUN_DAYS) -- that aligned direction must hold for a sustained run, not a
+    one/two-day blip, so the signal never fires a few days early, while a pause of up to
+    SEASONAL_MAX_PAUSE_DAYS does not end it; and (3) the season gate -- only a season lasting
     SEASONAL_MIN_SEASON_DAYS whose curves move SEASONAL_MIN_SEASON_SHARE of their range
     counts. Fewer than four independent curves -> neutral. Returns
     'bullish' / 'bearish' / 'neutral', or None when there is no usable history.
@@ -1001,6 +1039,14 @@ def merge_three_three_periods(previous, fresh, window_start):
     cannot overlap or contradict each other. `window_start` is None when the market has no
     spread series at all, and then the stored log simply is the log.
 
+    A period that runs across `window_start` comes back as two halves meeting there -- the
+    stored one clipped, the fresh one starting -- and they are joined again: the Weekly
+    Outlook draws every period end as a drop to 2/3 and every start as an entry. The window
+    starts over at every roll, so this hit any setup older than its contract (coffee across
+    its 2026-11-09 roll read "Active 10d since Nov 09" over a drop marker). Two periods of
+    one direction meeting on the same day are always one, so a seam an earlier run stored
+    heals too. A turn is never joined.
+
     Copies throughout: the caller's `previous` comes straight off the file on disk and a
     later step closes open periods in place.
     """
@@ -1015,7 +1061,16 @@ def merge_three_three_periods(previous, fresh, window_start):
         if q.get("end") is not None and str(q["end"]) <= start:
             continue                                   # clipped away entirely
         kept.append(q)
-    return kept + [dict(p) for p in (fresh or [])]
+    merged = []
+    for p in kept + [dict(p) for p in (fresh or [])]:
+        last = merged[-1] if merged else None
+        if (last is not None and last.get("end") is not None
+                and last.get("direction") == p.get("direction")
+                and str(last["end"]) == str(p.get("start"))):
+            last["end"] = p.get("end")                 # one period, split only by the seam
+            continue
+        merged.append(p)
+    return merged
 
 
 def build_three_three_log(by_cat, screener_rows, previous=None, today=None,

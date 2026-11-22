@@ -140,6 +140,28 @@ class MergePeriodsTests(unittest.TestCase):
         self.assertEqual(merged, [P("bearish", "2026-06-01", "2026-06-26"),
                                  P("bullish", "2026-07-02", None)])
 
+    def test_a_period_running_across_the_window_start_stays_one_period(self):
+        """Coffee 2026-11-19: 3/3 since 11-03, spread window from 11-09 (the roll). Clipped
+        there and continued by the fresh pass, it was two periods meeting on 11-09 -- which the
+        Weekly Outlook draws as a drop to 2/3 and a new entry that day, "Active 10d since Nov 09"."""
+        old = [P("bullish", "2026-11-03", None)]
+        fresh = [P("bullish", "2026-11-09", None)]
+        merged = screener.merge_three_three_periods(old, fresh, "2026-11-09")
+        self.assertEqual(merged, [P("bullish", "2026-11-03", None)])
+
+    def test_heals_a_seam_an_earlier_run_stored(self):
+        """The T-Bond's July period was stored as two halves meeting on 07-20."""
+        old = [P("bullish", "2026-07-08", "2026-07-20"), P("bullish", "2026-07-20", "2026-08-11")]
+        merged = screener.merge_three_three_periods(old, [], "2026-11-09")
+        self.assertEqual(merged, [P("bullish", "2026-07-08", "2026-08-11")])
+
+    def test_a_turn_at_the_window_start_stays_two_periods(self):
+        old = [P("bearish", "2026-06-01", None)]
+        fresh = [P("bullish", "2026-06-26", None)]
+        merged = screener.merge_three_three_periods(old, fresh, "2026-06-26")
+        self.assertEqual(merged, [P("bearish", "2026-06-01", "2026-06-26"),
+                                 P("bullish", "2026-06-26", None)])
+
     def test_keeps_everything_when_nothing_can_be_reconstructed(self):
         old = [P("bearish", "2026-05-26", "2026-06-15")]
         self.assertEqual(screener.merge_three_three_periods(old, [], None), old)

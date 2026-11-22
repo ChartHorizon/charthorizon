@@ -6,7 +6,10 @@
 #   - a season that passes is exactly what it was without the gate, and one that a removed
 #     opposite season had been cutting into gets those days back;
 #   - a curve is read across Dec 31 as continuing from December, so a market's yearly drift is
-#     never voted as a December season (cocoa's 5Y curve "fell" 73 points in 21 days that way).
+#     never voted as a December season (cocoa's 5Y curve "fell" 73 points in 21 days that way);
+#   - a season is on from its curves' low to their top, as the Seasonals tab draws them, not half
+#     a window early at both ends (coffee read neutral mid-rise on 2026-11-19);
+#   - a pause of up to SEASONAL_MAX_PAUSE_DAYS inside a season does not split it.
 # Run from app/:  python3 -m unittest test_seasonal_seasons -v
 # No network.
 
@@ -16,15 +19,18 @@ import unittest
 from datetime import date, timedelta
 
 from screener import (
+    SEASONAL_MAX_PAUSE_DAYS,
     SEASONAL_MIN_SEASON_DAYS,
     SEASONAL_MIN_SEASON_SHARE,
     _seasonal_aggregate_dir,
+    _seasonal_bridge_pauses,
     _seasonal_confirmed_votes,
     _seasonal_curve_direction,
     _seasonal_distinct_curves,
     _seasonal_drop_minor_seasons,
     _seasonal_gated_sequence,
     _seasonal_runs,
+    _seasonal_season_share,
     _seasonal_smear,
 )
 
@@ -110,6 +116,78 @@ class SeasonGateTests(unittest.TestCase):
         after = _seasonal_smear(_seasonal_drop_minor_seasons(conf, curves))
         self.assertNotIn(-1, after)
         self.assertEqual(_seasonal_runs(after), [(106, 28, 1)])
+
+
+class SeasonTimingTests(unittest.TestCase):
+    """A season is on while its curves rise (or fall) as the Seasonals tab draws them. Judged on the
+    21 days AHEAD of each day, it ran half a window early at both ends: on while the curves were
+    still falling into the low, off ten days before the top. Coffee on 2026-11-19 read neutral in
+    the middle of its November rise, with all four curves still climbing for another nine days."""
+
+    def test_a_rise_reads_bullish_from_its_low_to_its_top(self):
+        for start, days in ((100, 30), (100, 40), (200, 60)):
+            with self.subTest(start=start, days=days):
+                curves = _curves((start, days, 10))         # drawn rising from `start` to `start + days`
+                runs = _seasonal_runs(_seasonal_gated_sequence(curves))
+                self.assertEqual(len(runs), 1)
+                first, length, v = runs[0]
+                last = first + length - 1
+                self.assertEqual(v, 1)
+                self.assertGreaterEqual(first, start)       # never before the low ...
+                self.assertLessEqual(first, start + 7)      # ... and within its first week
+                self.assertGreaterEqual(last, start + days - 1)   # still on up to the top ...
+                self.assertLessEqual(last, start + days + 3)      # ... and not lingering past it
+
+    def test_a_fall_is_timed_the_same_way(self):
+        runs = _seasonal_runs(_seasonal_gated_sequence(_curves((100, 30, -10))))
+        self.assertEqual(len(runs), 1)
+        first, length, v = runs[0]
+        self.assertEqual(v, -1)
+        self.assertTrue(100 <= first <= 107)
+        self.assertTrue(129 <= first + length - 1 <= 133)
+
+
+class SeasonPauseTests(unittest.TestCase):
+    """A pause of up to SEASONAL_MAX_PAUSE_DAYS inside a season does not split it: the Nasdaq rises
+    from mid-May to mid-July with one curve dipping for a few days in June, and split there, each
+    half fell under the share gate and the whole season vanished."""
+
+    def _conf(self, *runs):
+        conf = [0] * N
+        for start, days, v in runs:
+            for d in range(start, start + days):
+                conf[d % N] = v
+        return conf
+
+    def test_a_short_pause_is_part_of_the_season(self):
+        gap = SEASONAL_MAX_PAUSE_DAYS
+        conf = self._conf((100, 20, 1), (120 + gap, 20, 1))
+        self.assertEqual(_seasonal_runs(_seasonal_bridge_pauses(conf)), [(100, 40 + gap, 1)])
+
+    def test_a_longer_pause_ends_the_season(self):
+        conf = self._conf((100, 20, 1), (121 + SEASONAL_MAX_PAUSE_DAYS, 20, 1))
+        self.assertEqual(_seasonal_bridge_pauses(conf), conf)
+
+    def test_a_turn_is_never_bridged(self):
+        conf = self._conf((100, 20, 1), (123, 20, -1))
+        self.assertEqual(_seasonal_bridge_pauses(conf), conf)
+
+    def test_a_pause_across_the_year_end_is_bridged(self):
+        # Dec 7 .. Dec 26, then Jan 3 .. Jan 22: the 7 days Dec 27 .. Jan 2 between them.
+        conf = self._conf((340, 20, 1), (SEASONAL_MAX_PAUSE_DAYS - 5, 20, 1))
+        self.assertEqual(_seasonal_runs(_seasonal_bridge_pauses(conf)),
+                         [(340, 40 + SEASONAL_MAX_PAUSE_DAYS, 1)])
+
+    def test_the_gate_judges_the_bridged_season_whole(self):
+        # A 4-point rise on a curve whose range is 12: each half of the votes covers too little of
+        # it to pass the share gate, the season they make together passes.
+        curves = _curves((100, 50, 4), (250, 20, -12))
+        conf = self._conf((103, 18, 1), (127, 20, 1))           # a 6-day pause between them
+        self.assertLess(_seasonal_season_share(curves, 103, 120, 1), SEASONAL_MIN_SEASON_SHARE)
+        self.assertLess(_seasonal_season_share(curves, 127, 146, 1), SEASONAL_MIN_SEASON_SHARE)
+        self.assertEqual(_seasonal_drop_minor_seasons(conf, curves), [0] * N)
+        bridged = _seasonal_bridge_pauses(conf)
+        self.assertEqual(_seasonal_drop_minor_seasons(bridged, curves), bridged)
 
 
 class YearEndTests(unittest.TestCase):

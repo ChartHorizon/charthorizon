@@ -143,7 +143,7 @@ class GatedSequenceTest(unittest.TestCase):
     def _per_day(self, curves):
         raw = [screener._seasonal_aggregate_dir(curves, d) for d in range(365)]
         return screener._seasonal_smear(screener._seasonal_drop_minor_seasons(
-            screener._seasonal_confirmed_votes(raw), curves))
+            screener._seasonal_bridge_pauses(screener._seasonal_confirmed_votes(raw)), curves))
 
     def test_the_sequence_is_the_per_day_vote(self):
         cases = {
