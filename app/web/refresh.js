@@ -28,6 +28,19 @@ let _refreshPollAgain = false;    // asked for while busy: poll again the moment
 let _appliedGenDate = (window.__CONFIG__ && window.__CONFIG__.genDate) || '';
 let _appliedDataVersion = (window.__CONFIG__ && window.__CONFIG__.dataVersion) || '';
 let _appliedFinishedAt = '';
+let _lastRefreshFinishedAt = '';   // the newest finished_at any status read has carried
+// The idle label says when the board last refreshed ("Updated 12:10", "Updated Fri 23:31")
+// instead of a bare "Refresh" beside the button that already says so. finished_at is the
+// server's local time without an offset — the same machine as this browser — so it is read as
+// local. Absolute, not "2 h ago": it stays true without a timer re-rendering it.
+function _refreshIdleLabel() {
+  const t = _lastRefreshFinishedAt ? new Date(_lastRefreshFinishedAt) : null;
+  if (!t || isNaN(t)) return 'Refresh';
+  const hm = t.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const today = new Date();
+  const sameDay = t.getFullYear() === today.getFullYear() && t.getMonth() === today.getMonth() && t.getDate() === today.getDate();
+  return 'Updated ' + (sameDay ? hm : t.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + hm);
+}
 const REFRESH_POLL_RUNNING_MS = 1000;       // tight cadence while a refresh runs (progress bar)
 const REFRESH_POLL_IDLE_MS = 60 * 1000;     // cheap heartbeat to notice the next daily refresh
                                             // (reads the small status JSON only — never POSTs a fetch)
@@ -70,7 +83,7 @@ function renderRefreshProgress(status) {
       if (fill) fill.style.width = '0%';
       if (sub) sub.textContent = 'Try again';
     } else {
-      if (label) label.textContent = 'Refresh';
+      if (label) label.textContent = _refreshIdleLabel();
       if (fill) fill.style.width = '0%';
       if (sub) sub.textContent = '';
     }
@@ -100,6 +113,7 @@ async function pollRefreshStatus() {
       status = { state: 'idle' };
     }
     liveRefreshRunning = (status && status.state === 'running');
+    if (status && status.finished_at) _lastRefreshFinishedAt = status.finished_at;
 
     if (status.state === 'running') {
       renderRefreshProgress(status);
@@ -192,6 +206,7 @@ async function applyRefreshedData(status) {
     if (typeof bumpDataReloadNonce === 'function') bumpDataReloadNonce();
     await reloadRefreshedConfig();
     if (status && status.latest_eod && window.__CONFIG__) window.__CONFIG__.genDate = status.latest_eod;
+    if (typeof renderHeaderDataStamp === 'function') renderHeaderDataStamp();
     if (typeof ensureScreenerData === 'function') { try { await ensureScreenerData(); } catch (e) {} }
     // Before any view repaints below: the Weekly Outlook draws its 3/3 band, entry marker and
     // "Active since" line from this log, and would otherwise paint without it first.

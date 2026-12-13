@@ -173,10 +173,10 @@ function renderSettingsLayouts() {
     `</select></label>`).join('');
 
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title">Chart Layouts</div><div class="set-card-sub">Colors &amp; style per theme · "Standard" is always available</div></div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Chart Layouts</div><div class="set-card-sub">Colors &amp; style per theme · "Standard" is always available</div></div>` +
     `<div class="set-themetabs"><span class="set-themetabs-label">Edit the layout for</span>${themeTabs}</div>` +
     `<div class="set-presetbar">` +
-      `<select class="set-presetsel" onchange="selectPreset(this.value)">${presetOpts}</select>` +
+      `<select class="set-presetsel" aria-label="Chart layout" onchange="selectPreset(this.value)">${presetOpts}</select>` +
       `<button type="button" class="set-btn" onclick="newPreset()">New</button>` +
       `<button type="button" class="set-btn" onclick="renamePreset()"${builtin ? ' disabled' : ''}>Rename</button>` +
       `<button type="button" class="set-btn set-btn-danger" onclick="deletePreset()"${builtin ? ' disabled' : ''}>Delete</button>` +
@@ -291,9 +291,9 @@ function renderSettingsTimezone() {
   let preview = '–';
   try { preview = new Intl.DateTimeFormat('en-US', { timeZone: resolved, hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' }).format(new Date()); } catch (e) {}
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title">Timezone</div><div class="set-card-sub">Clock &amp; date, top right</div></div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Timezone</div><div class="set-card-sub">Clock &amp; date, top right</div></div>` +
     `<div class="set-tzrow">` +
-      `<select class="set-presetsel" onchange="setSettingsTimezone(this.value)">${opts}</select>` +
+      `<select class="set-presetsel" aria-label="Timezone" onchange="setSettingsTimezone(this.value)">${opts}</select>` +
       `<span class="set-tzpreview">${esc(preview)} · ${esc(resolved)}</span>` +
     `</div>`;
 }
@@ -315,7 +315,7 @@ function renderSettingsAppearance() {
     ? `<div class="set-hint">Following system (currently ${currentTheme() === 'dark' ? 'Dark' : 'Light'}).</div>`
     : '';
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title">Appearance</div><div class="set-card-sub">Light, dark, or follow your system</div></div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Appearance</div><div class="set-card-sub">Light, dark, or follow your system</div></div>` +
     `<div class="set-themetabs">${seg}</div>` + note;
 }
 
@@ -339,7 +339,7 @@ function renderSettingsDrawings() {
   if (!host) return;
   const on = (typeof getDrawExtendRightDefault === 'function') ? getDrawExtendRightDefault() : false;
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title">Drawings</div><div class="set-card-sub">Charts tab &middot; defaults for new objects</div></div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Drawings</div><div class="set-card-sub">Charts tab &middot; defaults for new objects</div></div>` +
     `<label class="set-checkrow">` +
       `<input type="checkbox"${on ? ' checked' : ''} onchange="setSettingsDrawExtendRight(this.checked)">` +
       `<span>Extend new rectangles and trend lines to the right edge</span>` +
@@ -357,7 +357,7 @@ function renderSettingsBackup() {
   const host = document.getElementById('settingsBackup');
   if (!host) return;
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title">Backup</div><div class="set-card-sub">Stored locally in this browser · export to back up or move to another browser</div></div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Backup</div><div class="set-card-sub">Stored locally in this browser · export to back up or move to another browser</div></div>` +
     `<div class="set-presetbar">` +
       `<button type="button" class="set-btn" onclick="exportSettings()">Export…</button>` +
       `<button type="button" class="set-btn" onclick="importSettings()">Import…</button>` +
@@ -457,7 +457,7 @@ function renderSettingsAbout() {
   if (asOf) rows.push(['Data as of', asOf]);
 
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title">About</div><div class="set-card-sub">Which ChartHorizon version is running here</div></div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">About</div><div class="set-card-sub">Which ChartHorizon version is running here</div></div>` +
     `<div class="set-about-v">ChartHorizon <strong>${info ? esc(info.version) : '—'}</strong></div>` +
     (info
       ? `<div class="set-kv">${rows.map(([k, v]) => `<div class="set-kv-k">${esc(k)}</div><div class="set-kv-v">${esc(v)}</div>`).join('')}</div>`

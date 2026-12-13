@@ -969,6 +969,28 @@ function frontContractIndex(contracts) {
   return best >= 0 ? best : list.findIndex(c => c && c.yf_symbol);
 }
 
+// What a drawn single contract is called on screen: "Front Month" for the lead (the FRONT row
+// of the forward curve, the Charts tab's Front Month), "Single Contract" for any other month.
+// Card mode keeps "Single Contract" on purpose: content/chartbot/export.py and
+// content/livermore/blog/screenshots.py wait for exactly that text in #chartSym before they
+// export, as proof the front contract (not the continuous series) is drawn.
+function contractRoleLabel(cfg, contract) {
+  if (!contract || _isCardMode()) return 'Single Contract';
+  const list = (cfg && cfg.contracts) || [];
+  const i = frontContractIndex(list);
+  return i >= 0 && list[i].yf_symbol === contract.yf_symbol ? 'Front Month' : 'Single Contract';
+}
+
+// One way to write a range everywhere: months up to six, years from one on (the Futures 12M
+// button read "12M" beside Macro Shift's "1Y" for the same window).
+const RANGE_SHORT = { '6m': '6M', '12m': '1Y', '5y': '5Y', '20y': '20Y', 'max': 'Max' };
+
+// Toggle tooltips shared by the Futures controls and the Charts tab's indicator bar.
+// The OI curve has no yearly anchor (indicators.js, buildOiSeasonalCurve) and reaches back only
+// as far as the CFTC archive does; the pane's legend names the years it really used.
+const SPREAD_TOGGLE_TITLE = 'Calendar spread pane: front month minus next month. The Term Structure signal reads its sign: above 0 = premium (backwardation), below 0 = discount (contango)';
+const OI_SEASONAL_TOGGLE_TITLE = 'Dashed line on the OI pane: the usual within-year shape of Open Interest, averaged over the complete years on file (the legend names them)';
+
 function chartDisplayMode(source) {
   if (!source || source.format === 'continuous_front_month') return 'Continuous Contract';
   if (source.format === 'dxy_index_proxy') return 'DXY Index Proxy';
@@ -1239,6 +1261,33 @@ function normalizeVolumeSeries(series) {
   });
   return Array.from(byDate.values())
     .sort((a, b) => new Date(a.date) - new Date(b.date));
+}
+
+// The chart head's quote: the last price, its change on the bar before, and whether that bar
+// is settled or the live one. Read off the series the chart draws — the full set, not the
+// wheel-zoomed window, and with the live candle when one is spliced on — so it always agrees
+// with the OHLC readout's resting value and the axis tag. Written into the [data-chart-quote]
+// of the card the chart sits in (Futures and the Charts tab); a chart without one is skipped.
+function renderChartHeadQuote(body, bars, dec) {
+  const host = body && body.closest('.chart-card, .bigchart-main');
+  const el = host && host.querySelector('[data-chart-quote]');
+  if (!el) return;
+  const last = bars && bars[bars.length - 1];
+  if (!last || !Number.isFinite(Number(last.close))) { el.innerHTML = ''; return; }
+  const prev = bars.length > 1 ? Number(bars[bars.length - 2].close) : null;
+  const chg = prev ? last.close - prev : null;
+  const dir = chg > 0 ? 'up' : chg < 0 ? 'down' : 'flat';
+  const sign = chg > 0 ? '+' : '';
+  // `__live` alone does not mean "trading now": out of session the live quote is the settled
+  // day's last print, spliced over that day's bar under the same flag (a Sunday showed "Live"
+  // over Friday's candle). Only a bar past the board's settled session is still forming.
+  const day = parseBoardDay(last.date);
+  const settled = parseBoardDay(window.__CONFIG__ && window.__CONFIG__.genDate);
+  const live = !!last.__live && (!settled || !day || day > settled);
+  const stamp = live ? 'Live' : `Settled ${fmtSettleDay(day)}`;
+  el.innerHTML = `<span class="cq-price">${Number(last.close).toFixed(dec)}</span>`
+    + (chg == null ? '' : `<span class="cq-chg ${dir}">${sign}${chg.toFixed(dec)} (${sign}${(chg / prev * 100).toFixed(2)}%)</span>`)
+    + `<span class="cq-asof${live ? ' live' : ''}">${stamp}</span>`;
 }
 
 function bindChartCrosshair(wrap, cfg) {
@@ -1703,11 +1752,12 @@ function loadChart(cfg, opts = {}) {
   const fullHist = chartSource.history || [];
   const symEl = document.getElementById(symId);
   if (symEl) {
-    const modeLabel = chartSource.mode === 'contract' ? 'Single Contract' : chartSource.displayMode;
+    const modeLabel = chartSource.mode === 'contract' ? contractRoleLabel(cfg, chartSource.contract) : chartSource.displayMode;
     symEl.textContent = `${chartSource.displaySymbol || chartSource.symbol} · ${modeLabel} · ${cfg.unit} · ${cfg.currency}`;
   }
 
   if (!fullHist.length) {
+    renderChartHeadQuote(body, [], 0);   // no price to quote: clear the previous market's
     const emptyMsg = chartSource.mode === 'contract'
       ? `No chart history available for ${esc(chartSource.displaySymbol || chartSource.label)}.`
       : 'No volume-led continuous history available. yfinance returned no chart data.';
@@ -2225,10 +2275,11 @@ function loadChart(cfg, opts = {}) {
     const barW = Math.max(1, Math.min(14, cotLayout.step * 0.55));
     let bars2 = '';
     // Paper cards (core.js PAPER_CARD_COLORS) draw the bars in the website's bull/bear; the app
-    // keeps its own green/red in both themes, which is why these stay literals rather than tokens.
+    // keeps its own green/red, from tokens that are not bull/bear: a Layout preset recolours the
+    // candles, never the COT read (--chart-cot-long/-short, deeper on the light ground).
     const paperCard = typeof _isPaperCard === 'function' && _isPaperCard();
-    const cotUp = paperCard ? PAPER_CARD_COLORS['--chart-bull'] : '#0ea679';
-    const cotDown = paperCard ? PAPER_CARD_COLORS['--chart-bear'] : '#e53e3e';
+    const cotUp = paperCard ? PAPER_CARD_COLORS['--chart-bull'] : CHART_THEME.cotLong;     // dark = #0ea679, as before
+    const cotDown = paperCard ? PAPER_CARD_COLORS['--chart-bear'] : CHART_THEME.cotShort;  // dark = #e53e3e
     cotBars.forEach((d, i) => {
       const net = cotValue(d);
       if (net === null || net === undefined) return;
@@ -2341,6 +2392,14 @@ function loadChart(cfg, opts = {}) {
         <text x="${padL}" y="${volumeTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">VOLUME (${volumeHeading})</text>
         ${volumeSvg}` : '';
 
+  // The panes speak the Screener's names, on screen and on the bot's cards alike: COT Hedging
+  // for the midpoint read, the Term Structure's premium/discount for the spread's sign.
+  const rangeShort = RANGE_SHORT[chartState.range] || String(chartState.range).toUpperCase();
+  const cotHeading = cotHedgingActive
+    ? `COT HEDGING · ${cotLabel.toUpperCase()} · ${rangeShort} WINDOW`
+    : `COT · ${cotLabel.toUpperCase()}`;
+  const spreadHeading = 'CALENDAR SPREAD · FRONT − NEXT · ABOVE 0 = PREMIUM';
+
   const panesSvg = showPanes ? `
         ${volumePaneSvg}
         ${taPaneHeadings}
@@ -2348,36 +2407,43 @@ function loadChart(cfg, opts = {}) {
         ${showOi ? `<text x="${padL}" y="${oiTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${oiHeadingText}</text>
         ${oiHeadingLegend}
         ${oiSvg}` : ''}
-        ${showCot ? `<text x="${padL}" y="${cotTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">COT · ${cotLabel.toUpperCase()}${cotHedgingActive ? ` · ${chartState.range.toUpperCase()} HEDGING PROGRAM` : ''}</text>
+        ${showCot ? `<text x="${padL}" y="${cotTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${cotHeading}</text>
         ${cotSvg}` : ''}
-        ${showSpread ? `<text x="${padL}" y="${spreadTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">CALENDAR SPREAD · FRONT - NEXT (&lt;0 = CONTANGO)</text>` : ''}
+        ${showSpread ? `<text x="${padL}" y="${spreadTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${spreadHeading}</text>` : ''}
         ${spreadSvg}` : '';
 
   const chartKind = chartSource.mode === 'contract'
-    ? `Single Contract ${esc(chartSource.displaySymbol || chartSource.label)}`
+    ? `${contractRoleLabel(cfg, chartSource.contract)} ${esc(chartSource.displaySymbol || chartSource.label)}`
     : esc(chartSource.displayMode || 'Continuous Contract');
   const cftcPaneLabel = (showOi && showCot) ? 'CFTC OI &amp; COT' : (showOi ? 'CFTC OI' : (showCot ? 'CFTC COT' : null));
   const paneBits = [showVolume ? 'Volume' : null, cftcPaneLabel, showSpread ? 'Calendar Spread' : null].filter(Boolean);
   const sectionPanes = paneBits.length
-    ? ` · with ${paneBits.join(', ')}${cotHedgingActive && showCot ? ' · COT Hedging Program' : ''}`
+    ? ` · with ${paneBits.join(', ')}${cotHedgingActive && showCot ? ` · COT Hedging ${rangeShort}` : ''}`
     : '';
-  // Zoomed in, the count says how much of the range is on screen: "5 Years (126 of 1064 Candles)".
+  // The caption names the span actually drawn, not the range button: a front month listed
+  // 20 months ago read "5 Years (126 of 429 Candles)" over half a year of bars. Zoomed in, the
+  // count says how much of the loaded history is on screen.
+  const spanLabel = n ? `${fmtAxisDate(bars[0].date)} – ${fmtAxisDate(bars[n - 1].date)}` : rangeLabel;
   const zoomedIn = wheelZoom && Number.isFinite(st.zoomStart) && Number.isFinite(st.zoomEnd) && n < fullBars.length;
-  const candleCount = zoomedIn ? `${n} of ${fullBars.length} Candles` : `${n} Candles`;
+  const candleCount = zoomedIn ? `${n} of ${fullBars.length} candles` : `${n} candles`;
   const sectionLabel = showPanes
-    ? `${chartKind} · ${intervalLabel} · ${rangeLabel} (${candleCount})${sectionPanes}`
-    : `${chartKind} · ${intervalLabel} · ${rangeLabel} (${candleCount})`;
+    ? `${chartKind} · ${intervalLabel} · ${spanLabel} (${candleCount})${sectionPanes}`
+    : `${chartKind} · ${intervalLabel} · ${spanLabel} (${candleCount})`;
 
+  // The Screener's COT Hedging verdict reads 6 months; at 1Y this pane is a different read of
+  // the same reports, and says so where its colours are explained.
   const hedgingLegend = cotHedgingActive
-    ? `COT Hedging Program ${chartState.range.toUpperCase()} trailing: green above midpoint, red below &nbsp;·&nbsp;`
+    ? (chartState.range === '6m'
+        ? 'COT Hedging, last 6M (the Screener&rsquo;s window): green above its midpoint, red below &nbsp;·&nbsp;'
+        : `COT Hedging, last ${rangeShort}: green above its midpoint, red below. The Screener&rsquo;s verdict reads 6M &nbsp;·&nbsp;`)
     : '';
   const volumeLegendText = showVolume && volumeLegend ? `${esc(volumeLegend)} · ` : '';
   const priceSourceLabel = chartSource.mode === 'contract'
     ? 'single contract'
     : 'continuous';
   const cotDotsLegend = showCot
-    ? `COT net: <span class="legend-dot" style="background:#0ea679"></span> net long &nbsp;
-       <span class="legend-dot" style="background:#e53e3e"></span> net short &nbsp;·&nbsp; ${hedgingLegend}`
+    ? `COT net: <span class="legend-dot" style="background:${CHART_THEME.cotLong}"></span> net long &nbsp;
+       <span class="legend-dot" style="background:${CHART_THEME.cotShort}"></span> net short &nbsp;·&nbsp; ${hedgingLegend}`
     : '';
   const oiLegendText = showOi ? `${esc(oiLegend)} · ` : '';
   const cotReportText = showCot ? `COT: ${cotReport}${latestCotDate ? ' · report date ' + latestCotDate : ''} · ` : '';
@@ -2423,6 +2489,7 @@ function loadChart(cfg, opts = {}) {
       </svg>
     </div>
     <div style="font-size:0.625rem;color:var(--muted);margin-top:0.6rem;line-height:1.5">${legend}</div>`;
+  renderChartHeadQuote(body, fullBars, dec);
   bindChartCrosshair(body.querySelector('.chart-svg-wrap'), {
     W, totalH, padL, padR, padT, priceH, axisY,
     volumeTop, volumeH, oiTop, oiH, cotTop, cotH, spreadTop, spreadH,
@@ -2569,38 +2636,54 @@ function renderChartControls() {
   const ivBtn = (val,label) => `<button class="ctrl-btn ${iv===val?'active':''}" data-iv="${val}">${label}</button>`;
   const rgBtn = (val,label) => `<button class="ctrl-btn ${rg===val?'active':''}" data-rg="${val}">${label}</button>`;
   const chartModeBtn = (val,label) => `<button class="ctrl-btn ${chartState.chartMode===val?'active':''}" data-chart-mode="${val}">${esc(label)}</button>`;
-  const selectedContractBtn = chartState.contractSymbol
+  // "Front Month · GCG27" is the lead contract, the Charts tab's Front Month. Any other month
+  // picked in the forward curve gets a button of its own beside it, so the label never calls a
+  // later month the front and one click goes back.
+  const cfgNow = getCurrentCfg();
+  const list = (cfgNow && cfgNow.contracts) || [];
+  const fIdx = frontContractIndex(list);
+  const front = fIdx >= 0 ? list[fIdx] : null;
+  const pickedIsFront = !!(front && chartState.contractSymbol && chartState.contractSymbol === front.yf_symbol);
+  const frontBtn = front
+    ? `<button class="ctrl-btn ${chartState.chartMode === 'contract' && pickedIsFront ? 'active' : ''}" data-chart-front="${fIdx}" title="The highest-volume contract: the FRONT row of the forward curve">Front Month · ${esc(front.contract_symbol || front.yf_symbol)}</button>`
+    : '';
+  const selectedContractBtn = chartState.contractSymbol && !pickedIsFront
     ? chartModeBtn('contract', chartState.contractLabel || chartState.contractSymbol)
     : '';
+  const hedgeTitle = rg === '6m'
+    ? 'Colour each COT report against the midpoint of the last 6 months: green above, red below. The same read as the Screener&rsquo;s COT Hedging column'
+    : rg === '12m'
+      ? 'Colour each COT report against the midpoint of the last year: green above, red below. The Screener&rsquo;s COT Hedging column reads 6 months: switch to 6M for the same read'
+      : 'Needs the 6M or 1Y range';
   return `<div class="chart-controls">
     <div style="display:flex;align-items:center;gap:0.4rem">
       <span class="ctrl-label">Chart</span>
-      <div class="ctrl-group">${chartModeBtn('continuous','Continuous')}${selectedContractBtn}</div>
+      <div class="ctrl-group" role="group" aria-label="Chart">${chartModeBtn('continuous','Continuous')}${frontBtn}${selectedContractBtn}</div>
     </div>
     <div style="display:flex;align-items:center;gap:0.4rem">
       <span class="ctrl-label">Interval</span>
-      <div class="ctrl-group">${ivBtn('daily','Daily')}${ivBtn('weekly','Weekly')}</div>
+      <div class="ctrl-group" role="group" aria-label="Interval">${ivBtn('daily','Daily')}${ivBtn('weekly','Weekly')}</div>
     </div>
     <div style="display:flex;align-items:center;gap:0.4rem">
       <span class="ctrl-label">Range</span>
-      <div class="ctrl-group">${rgBtn('6m','6M')}${rgBtn('12m','12M')}${rgBtn('5y','5Y')}</div>
+      <div class="ctrl-group" role="group" aria-label="Range">${rgBtn('6m','6M')}${rgBtn('12m','1Y')}${rgBtn('5y','5Y')}</div>
     </div>
     <div class="chart-filter-group">
       <label class="cot-filter-box" title="Show or hide the volume pane">
         <input type="checkbox" data-show-volume ${chartState.showVolume ? 'checked' : ''}>
         <span>Volume</span>
       </label>
-      <label class="cot-filter-box" title="Show or hide the calendar-spread pane (front minus next contract; below 0 = contango)">
+      <label class="cot-filter-box" title="${SPREAD_TOGGLE_TITLE}">
         <input type="checkbox" data-show-spread ${chartState.showSpread ? 'checked' : ''}>
         <span>Spread</span>
       </label>
-      <label class="cot-filter-box" title="Overlay the 5-year seasonal average of Open Interest on the OI pane (re-based each January)">
+      <label class="cot-filter-box" title="${OI_SEASONAL_TOGGLE_TITLE}">
         <input type="checkbox" data-show-oi-seasonal ${chartState.showOiSeasonal ? 'checked' : ''}>
         <span>OI Seasonal</span>
       </label>
-      <label class="cot-filter-box ${hedgeSupported ? '' : 'disabled'}" title="Only 6M and 12M">
+      <label class="cot-filter-box ${hedgeSupported ? '' : 'disabled'}" title="${hedgeTitle}">
         <input type="checkbox" data-cot-hedging ${chartState.cotHedging && hedgeSupported ? 'checked' : ''} ${hedgeSupported ? '' : 'disabled'}>
-        <span>COT Hedging Program</span>
+        <span>COT Hedging${hedgeSupported ? ' ' + RANGE_SHORT[rg] : ''}</span>
       </label>
     </div>
   </div>`;
@@ -2625,6 +2708,11 @@ function bindChartControls(cfg) {
         activateSelectedContract(cfg);
       }
     };
+  });
+  // Front Month = the forward curve's FRONT row, through the same path a row click takes
+  // (history fetch, live-layer restart, table highlight).
+  document.querySelectorAll('.ctrl-btn[data-chart-front]').forEach(b => {
+    b.onclick = () => selectCurveContract(Number(b.dataset.chartFront));
   });
   document.querySelectorAll('.ctrl-btn[data-iv]').forEach(b => {
     b.onclick = () => { chartState.interval = b.dataset.iv; loadChart(cfg); };

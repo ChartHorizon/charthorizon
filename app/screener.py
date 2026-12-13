@@ -66,6 +66,7 @@ __all__ = [
     '_seasonal_bridge_pauses',
     '_seasonal_confirmed_votes',
     '_seasonal_curve_direction',
+    '_seasonal_days_string',
     '_seasonal_direction_at',
     '_seasonal_distinct_curves',
     '_seasonal_drop_minor_seasons',
@@ -172,10 +173,14 @@ SEASONAL_MAX_WINDOW = 100   # 'max' curve: large enough to use every available y
 #     against the scale that tab draws it on. A season failing either is removed with the votes
 #     that seed it, as if they had never been cast. A season that passes stays exactly as it was,
 #     except where a removed opposite season had been cancelling its first or last days.
+#     The share was 0.25 until 2026-12-06 and is 0.20 since (operator: "20% reichen auch"), after
+#     live cattle's year-end rise (12 Dec - 3 Jan, up in 14 of the last 15 years) measured 0.20
+#     and fell out. Board-wide on that day's data: 83 seasons -> 104, directional market-days
+#     2,422 -> 2,857; soybean oil turned bearish and the kiwi bullish that day.
 SEASONAL_MIN_RUN_DAYS = 3   # a raw run must hold >= this many days to count as real (flicker filter)
 SEASONAL_WINDOW_DAYS = 3
 SEASONAL_MIN_SEASON_DAYS = 14
-SEASONAL_MIN_SEASON_SHARE = 0.25
+SEASONAL_MIN_SEASON_SHARE = 0.20
 SEASONAL_HALF_WINDOW_DAYS = 10   # a day is judged on the 21 days centred on it (_seasonal_direction_at)
 SEASONAL_MAX_PAUSE_DAYS = 7      # neutral days between two same-direction runs that still make one season
 
@@ -623,16 +628,25 @@ def _seasonal_gated_sequence(curves):
     return _seasonal_smear(_seasonal_drop_minor_seasons(conf, curves))
 
 
-def _seasonal_signal_at(curves, doy):
+def _seasonal_signal_at(curves, doy, seq=None):
     """Gated seasonal direction at a day-of-year -> 'bullish' / 'bearish' / 'neutral'.
-    Needs four distinct curves (else neutral); reads the trailing-window 3-of-4 sequence."""
+    Needs four distinct curves (else neutral); reads the trailing-window 3-of-4 sequence.
+    `seq` is that sequence when the caller already built it."""
     if not curves or len(curves) < 4:
         return "neutral"
-    v = _seasonal_gated_sequence(curves)[doy % 365]
+    v = (seq or _seasonal_gated_sequence(curves))[doy % 365]
     return "bullish" if v == 1 else "bearish" if v == -1 else "neutral"
 
 
-def _screener_seasonal_signal(seasonal_history, curves=None):
+def _seasonal_days_string(seq):
+    """The gated sequence as one character per day-of-year slot: '+' bullish, '-' bearish,
+    '0' neutral (365 chars). Written into screener.json as `seasonal_days`, which the Seasonals
+    tab's timeline projects onto real dates -- the page draws the windows the badge reads and
+    never re-derives a season itself."""
+    return "".join("+" if v == 1 else "-" if v == -1 else "0" for v in seq)
+
+
+def _screener_seasonal_signal(seasonal_history, curves=None, seq=None):
     """Tightened seasonal filter (quality > quantity). Builds the distinct 5/10/15Y + max
     seasonal curves and combines three gates (via _seasonal_gated_sequence): (1) the 3-of-4
     rule -- at least three of the four INDEPENDENT curves share a direction, each judged on
@@ -645,7 +659,7 @@ def _screener_seasonal_signal(seasonal_history, curves=None):
     'bullish' / 'bearish' / 'neutral', or None when there is no usable history.
 
     `curves` may be passed pre-built (by build_screener_summary) to avoid rebuilding the
-    distinct curves twice per market (signal + event)."""
+    distinct curves twice per market (signal + event), and `seq` their gated sequence."""
     if curves is None:
         curves = _seasonal_distinct_curves(seasonal_history)
     if not curves:
@@ -653,10 +667,10 @@ def _screener_seasonal_signal(seasonal_history, curves=None):
     cur = _screener_doy(date.today().isoformat())
     if cur is None:
         cur = 58
-    return _seasonal_signal_at(curves, cur)
+    return _seasonal_signal_at(curves, cur, seq=seq)
 
 
-def _screener_seasonal_event(seasonal_history, today=None, curves=None):
+def _screener_seasonal_event(seasonal_history, today=None, curves=None, seq=None):
     """Next seasonal change for the Weekly Outlook — when the gated seasonal signal next
     flips. Returns ``{"type": "onset"|"offset", "date": ISO, "direction": "bullish"|"bearish"}``
     or ``None`` when there is no usable seasonal signal (fewer than four distinct curves).
@@ -672,13 +686,13 @@ def _screener_seasonal_event(seasonal_history, today=None, curves=None):
     correct even if the data is a day stale.
 
     `curves` may be passed pre-built (by build_screener_summary) to avoid rebuilding the
-    distinct curves twice per market (signal + event).
+    distinct curves twice per market (signal + event), and `seq` their gated sequence.
     """
     if curves is None:
         curves = _seasonal_distinct_curves(seasonal_history)
     if not curves or len(curves) < 4:
         return None
-    seq = _seasonal_gated_sequence(curves)
+    seq = seq or _seasonal_gated_sequence(curves)
     today = today or date.today()
     cur_doy = _screener_doy(today.isoformat())
     if cur_doy is None:
@@ -875,6 +889,9 @@ def build_screener_summary(by_cat, seasonal_curves=None):
             seasonal_history = cc.get("seasonal_history") or []
             curves = (seasonal_curves[key] if key in seasonal_curves
                       else _seasonal_distinct_curves(seasonal_history))
+            # The gated day-of-year sequence, built once: the signal, the event and the
+            # Seasonals tab's timeline (seasonal_days) all read this one sequence.
+            seq = _seasonal_gated_sequence(curves) if curves and len(curves) >= 4 else None
             # Latest settled bar of this market — the reference the structure signal
             # measures the calendar spread's lag against (see _screener_structure_signal).
             history = cc.get("history") or []
@@ -886,7 +903,7 @@ def build_screener_summary(by_cat, seasonal_curves=None):
                 "slug": _slug(cat),
                 "last": front.get("last"),
                 "change_pct": front.get("change_pct"),
-                "seasonal": _screener_seasonal_signal(seasonal_history, curves=curves),
+                "seasonal": _screener_seasonal_signal(seasonal_history, curves=curves, seq=seq),
                 "cot_hedge": _screener_cot_hedge_signal(mk.get("cot_series") or []),
                 # The same verdict one COT release earlier. The window is anchored on the
                 # series' LAST point (see _screener_cot_hedge_signal), so dropping that
@@ -915,7 +932,11 @@ def build_screener_summary(by_cat, seasonal_curves=None):
                     spread_series=mk.get("calendar_spread_series") or [],
                     as_of=latest_bar_date,
                 ),
-                "seasonal_event": _screener_seasonal_event(seasonal_history, curves=curves),
+                "seasonal_event": _screener_seasonal_event(seasonal_history, curves=curves,
+                                                           seq=seq),
+                # The same sequence, one char per day-of-year: what the Seasonals tab's
+                # "Upcoming seasonal windows" timeline draws. None = no usable seasonal.
+                "seasonal_days": _seasonal_days_string(seq) if seq else None,
             }
             row["score"] = screener_score(row)
             out.append(row)

@@ -37,13 +37,15 @@ let _bigChartInited = false;
 // up to 5 years (CLV26: 1064 candles, the first three years dotted strokes). Only the opening window
 // changes; the wheel zooms out and a double-click shows the whole history.
 const BIGCHART_FRONT_MONTH_BARS = 126;
+// The buttons name the candle, in words: "1M" read as a one-month window beside every other
+// tab's 6M / 1Y / 5Y ranges. Ranges are written 6M / 1Y everywhere (RANGE_SHORT, chart.js).
 const BIGCHART_TFS = [
   ['6m', 'daily', '6M', '6m', true],
-  ['12m', 'daily', '12M', '12m', true],
-  ['d1', 'daily', 'D1', '5y'],
-  ['w1', 'weekly', 'W1', 'max'],
-  ['1m', 'monthly', '1M', 'max'],
-  ['3m', 'quarterly', '3M', 'max'],
+  ['12m', 'daily', '1Y', '12m', true],
+  ['d1', 'daily', 'Daily', '5y'],
+  ['w1', 'weekly', 'Weekly', 'max'],
+  ['1m', 'monthly', 'Monthly', 'max'],
+  ['3m', 'quarterly', 'Quarterly', 'max'],
 ];
 
 function initBigChartSidebar() {
@@ -94,7 +96,7 @@ function renderBigChartTfBar() {
   ).join('');
 }
 
-// Volume / OI / COT / COT Hedge 6M / COT Hedge 12M / Spread indicator toggles (Charts tab). OI and
+// Volume / OI / COT / COT Hedging 6M / COT Hedging 1Y / Spread indicator toggles (Charts tab). OI and
 // COT are CFTC weekly data, so those two are disabled (greyed) outside Daily/Weekly. The two COT
 // Hedge toggles re-scale the COT pane to a trailing hedging window — one per window length. The
 // active window IS the current range, so no extra state: each toggle just shows COT and sets its
@@ -118,12 +120,12 @@ function renderBigChartIndicatorBar() {
     box('showCot', 'COT', bigChartState.showCot && oiCotAvail,
         cftcTitle || 'Show or hide the COT net-position pane (CFTC weekly)', !oiCotAvail) +
     box('showOiSeasonal', 'OI Seasonal', bigChartState.showOiSeasonal && oiCotAvail,
-        cftcTitle || 'Overlay the 5-year seasonal average of Open Interest on the OI pane (re-based each January)', !oiCotAvail) +
-    box('hedge6m', 'COT Hedge 6M', bigChartState.cotHedging && bigChartState.range === '6m',
-        'COT Hedging Program over the trailing 6-month window (switches to 6M; green above midpoint, red below)') +
-    box('hedge12m', 'COT Hedge 12M', bigChartState.cotHedging && bigChartState.range === '12m',
-        'COT Hedging Program over the trailing 12-month window (switches to 12M; green above midpoint, red below)') +
-    box('showSpread', 'Spread', bigChartState.showSpread, 'Show or hide the calendar-spread pane (front minus next contract; below 0 = contango)') +
+        cftcTitle || OI_SEASONAL_TOGGLE_TITLE, !oiCotAvail) +
+    box('hedge6m', 'COT Hedging 6M', bigChartState.cotHedging && bigChartState.range === '6m',
+        'Switches to the last 6 months and colours each COT report against their midpoint: green above, red below. The same read as the Screener&rsquo;s COT Hedging column') +
+    box('hedge12m', 'COT Hedging 1Y', bigChartState.cotHedging && bigChartState.range === '12m',
+        'Switches to the last year and colours each COT report against its midpoint: green above, red below. The Screener&rsquo;s COT Hedging column reads 6 months') +
+    box('showSpread', 'Spread', bigChartState.showSpread, SPREAD_TOGGLE_TITLE) +
     box('showDividers', 'Dividers', bigChartState.showDividers, 'Vertical period dividers — one per month on Daily, one per year on Weekly/Monthly/Quarterly');
 }
 
@@ -569,6 +571,8 @@ async function selectBigChartMarket(key) {
   if (nameEl) nameEl.textContent = meta.display_name || key;
   const bodyEl = document.getElementById('bigchartBody');
   if (bodyEl) bodyEl.innerHTML = '<div class="chart-empty">Loading…</div>';
+  renderChartHeadQuote(bodyEl, [], 0);          // the new market's quote lands with its chart
+  if (typeof renderChartSetup === 'function') renderChartSetup('bigchartSetup', key);
   const cat = await loadCategory(meta.slug);
   const cfg = cat && cat[key];
   if (!cfg) {

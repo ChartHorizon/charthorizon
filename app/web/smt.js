@@ -231,12 +231,25 @@ function toggleSmtDraw() {
   const host = document.getElementById('smtCharts');
   if (host) host.classList.toggle('smt-drawing', smtDraw);
 }
-function clearSmtLines() {   // the lines on the charts on screen, i.e. of the contracts drawn
-  delete smtLines[smtDrawScope(smtState.a)];
-  delete smtLines[smtDrawScope(smtState.b)];
-  delete smtLines[smtDrawScope(smtState.c)];
+// The lines on the charts on screen, i.e. of the contracts drawn. No question first: the notice
+// carries an Undo, which puts them back beside any line drawn in the meantime.
+function clearSmtLines() {
+  const scopes = [...new Set([smtState.a, smtState.b, smtState.c].map(smtDrawScope).filter(Boolean))];
+  const removed = {};
+  let count = 0;
+  scopes.forEach(s => {
+    const lines = smtLinesFor(s);
+    if (lines.length) { removed[s] = lines; count += lines.length; }
+    delete smtLines[s];
+  });
+  if (!count) return;
   saveSmtLines();
   renderSmtCharts();
+  appNotice(`Cleared ${plural(count, 'line')}.`, UNDO_NOTICE_MS, { label: 'Undo', run: () => {
+    Object.keys(removed).forEach(s => { smtLines[s] = removed[s].concat(smtLinesFor(s)); });
+    saveSmtLines();
+    renderSmtCharts();
+  } });
 }
 
 async function openSmt() {
@@ -409,7 +422,7 @@ function smtTimeAtX(ax, x) { return smtTimeAtFrac(ax, (x - ax.padL) / ax.slot - 
 
 function renderSmtChart(bars, opts) {
   const W = Math.max(360, Math.round(opts.width || 900));
-  const H = Math.max(200, Math.round(opts.height || 260));
+  const H = Math.max(160, Math.round(opts.height || 260));   // 160 = the fit floor in renderSmtCharts
   const padL = SMT_PADL, padR = SMT_PADR, padT = SMT_PADT, padB = SMT_PADB;
   const plotW = W - padL - padR, priceH = H - padT - padB;
   const ax = opts.axis || smtAxis || smtBuildAxis([bars], plotW);
@@ -681,7 +694,16 @@ async function renderSmtCharts() {
   const times = barsList.flat().map(b => new Date(b.date).getTime()).filter(t => !isNaN(t));
   const domain = times.length ? [Math.min(...times), Math.max(...times)] : null;
   const chartW = Math.max(360, Math.round((host.clientWidth || 900) - 30));   // slot content box: -28 padding -2 border (border-box) => 1:1 px
-  const chartH = Math.max(200, Math.min(320, Math.round(chartW * 0.24)));
+  // Height: the width's proportion (at most 320), but no more than lets all three charts fit
+  // between the controls and the bottom of the window, down to a readable 160 (a 124px price
+  // pane). The point of the tab is reading three markets side by side, so a window that has the
+  // room shows all three at once; one that does not scrolls a little instead of three screens.
+  // SMT_SLOT_CHROME is a slot's head, padding and border, SMT_SLOT_GAP the gap between slots
+  // (styles.css .smt-charts).
+  const SMT_SLOT_CHROME = 58, SMT_SLOT_GAP = 18;
+  const hostTop = host.getBoundingClientRect().top + window.scrollY;
+  const fitH = Math.floor((window.innerHeight - hostTop - 16 - 2 * SMT_SLOT_GAP - 3 * SMT_SLOT_CHROME) / 3);
+  const chartH = Math.max(160, Math.min(320, Math.round(chartW * 0.24), fitH));
   smtAxis = smtBuildAxis(barsList, chartW - SMT_PADL - SMT_PADR);   // one shared ordinal axis for all 3 charts
   host.innerHTML = keys.map((k, i) => smtChartSlot(k, barsList[i], domain, chartW, chartH, smtAxis)).join('');
   host.classList.toggle('smt-drawing', smtDraw);

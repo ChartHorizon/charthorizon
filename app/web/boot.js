@@ -44,7 +44,7 @@ if (_cardKey === 'fx') {
   // (chart.js: trailingCotWindow(cot, chartState.range), RANGE_DAYS['6m'] === 182), and
   // 182 days is exactly the window screener.py draws its cot_hedge verdict from. So the
   // default 12M card draws a DIFFERENT midpoint than the one the verdict means — and
-  // labels itself "12M HEDGING PROGRAM". For a post about the 6-month program that is a
+  // labels itself "COT HEDGING · … · 1Y WINDOW". For a post about the 6-month program that is a
   // visible contradiction, hence the flag. Only '6m'/'12m' are allowed: on any other
   // range chart.js does not draw the overlay at all, so a card with hedge=1&range=5y
   // would silently be a card without a program.
@@ -138,6 +138,7 @@ window.addEventListener('resize', () => {
 
   /* Live clock in the top-right header — timezone comes from Settings (resolveTimezone). */
   initHeaderClock();
+  initSelectionAria();   // core.js: .active / .on -> aria-pressed / aria-current
 
 // ── Cold-start boot splash ───────────────────────────────────────────────────
 // Hold the splash (html.booting, set in <head> before first paint — normal dashboard only)
@@ -444,22 +445,33 @@ async function bootWarmup() {
   _bootLoadRest();                        // not awaited: the dashboard is open, this runs behind it
 }
 
-// Header clock (#clock + .hdr-date). Re-initialisable: the Settings tab calls it again
-// after a timezone change. Rebuilds the formatters from resolveTimezone() and replaces
-// the running interval (idempotent).
+// Header clock (#clock) under the settled-session stamp (#hdrSettled). Re-initialisable: the
+// Settings tab calls it again after a timezone change. Rebuilds the formatter from
+// resolveTimezone() and replaces the running interval (idempotent). No seconds since
+// 2026-12-13: the board is end-of-day, and a clock ticking seconds above it read as live data.
+// The weekday stays, so a Sunday reads "Sun" under "Settled Fri, Dec 11".
 function initHeaderClock() {
   var clock = document.getElementById('clock');
   if (!clock) return;
-  var dateEl = document.querySelector('.hdr-date');
   var tz = (typeof resolveTimezone === 'function') ? resolveTimezone() : 'America/New_York';
-  var timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
-  var dateFmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: '2-digit', year: 'numeric' });
-  function tick() {
-    var now = new Date();
-    clock.textContent = timeFmt.format(now);
-    if (dateEl) dateEl.textContent = dateFmt.format(now);
-  }
+  var timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+  function tick() { clock.textContent = timeFmt.format(new Date()); }
   tick();
+  renderHeaderDataStamp();
   if (_headerClockTimer) clearInterval(_headerClockTimer);
   _headerClockTimer = setInterval(tick, 1000);
+}
+// "Settled Fri, Dec 11": the session the board's end-of-day data reaches (config genDate, which
+// the generator writes as the board's settled session and refresh.js updates after a refresh).
+// It names data, never the clock — the same rule as "Data as of" in the PNG export.
+function renderHeaderDataStamp() {
+  var el = document.getElementById('hdrSettled');
+  if (!el) return;
+  var raw = (window.__CONFIG__ && window.__CONFIG__.genDate) || '';
+  var day = (typeof parseBoardDay === 'function') ? parseBoardDay(raw) : null;
+  el.textContent = day ? 'Settled ' + fmtSettleDay(day) : 'Settled –';
+  el.title = day
+    ? 'End-of-day data settled on ' + day.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+      + '. A session counts as settled from 17:30 New York time; a refresh after that adds it.'
+    : 'No board loaded yet';
 }

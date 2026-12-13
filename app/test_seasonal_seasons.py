@@ -179,9 +179,10 @@ class SeasonPauseTests(unittest.TestCase):
                          [(340, 40 + SEASONAL_MAX_PAUSE_DAYS, 1)])
 
     def test_the_gate_judges_the_bridged_season_whole(self):
-        # A 4-point rise on a curve whose range is 12: each half of the votes covers too little of
-        # it to pass the share gate, the season they make together passes.
-        curves = _curves((100, 50, 4), (250, 20, -12))
+        # A 4-point rise on a curve whose range is 16: each half of the votes covers too little of
+        # it to pass the share gate, the season they make together passes. (Range 12 until the
+        # gate went from 0.25 to 0.20 on 2026-12-06: one half then measured 0.22 and passed alone.)
+        curves = _curves((100, 50, 4), (250, 20, -16))
         conf = self._conf((103, 18, 1), (127, 20, 1))           # a 6-day pause between them
         self.assertLess(_seasonal_season_share(curves, 103, 120, 1), SEASONAL_MIN_SEASON_SHARE)
         self.assertLess(_seasonal_season_share(curves, 127, 146, 1), SEASONAL_MIN_SEASON_SHARE)

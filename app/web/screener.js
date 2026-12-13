@@ -5,6 +5,9 @@ let screenerData = null;
 // line until the browser was reloaded.
 function resetScreenerData() { screenerData = null; _wkThreeThreeLog = null; }
 let screenerSort = { col: 'category', dir: 1 };
+// Grouped (the default) sorts inside each category, like the sidebar; ungrouped sorts all
+// markets as one list, so "strongest setup first" means across the board.
+let screenerGrouped = true;
 const screenerFilters = { setup: new Set(), seasonal: new Set(), cot_hedge: new Set(), structure: new Set() };
 let screenerView = 'daily';   // 'daily' (live screener) | 'weekly' (3/3 + 2/3 outlook)
 let screenerWeekSel = 0;      // Weekly Outlook: 0 = this week, 1 = next week
@@ -25,6 +28,7 @@ function saveScreenerState() {
     localStorage.setItem(SCREENER_STATE_KEY, JSON.stringify({
       view: screenerView,
       sort: screenerSort,
+      grouped: screenerGrouped,
       filters: Object.fromEntries(Object.entries(screenerFilters).map(([k, s]) => [k, [...s]])),
       cat: document.getElementById('screenerCat')?.value || '',
       q: document.getElementById('screenerSearch')?.value || '',
@@ -37,6 +41,7 @@ function loadScreenerState() {
   try { st = JSON.parse(localStorage.getItem(SCREENER_STATE_KEY) || 'null'); } catch (e) { st = null; }
   if (!st) return;
   if (st.view === 'weekly' || st.view === 'daily') screenerView = st.view;
+  if (st.grouped === false) screenerGrouped = false;
   if (st.sort && st.sort.col && ['category', 'display_name', 'score', 'seasonal', 'cot_hedge', 'structure'].includes(st.sort.col)) screenerSort = { col: st.sort.col, dir: st.sort.dir === -1 ? -1 : 1 };
   if (st.filters) {
     for (const sig of ['setup', 'seasonal', 'cot_hedge', 'structure']) {
@@ -172,6 +177,12 @@ function sortScreener(col) {
   renderScreener();
 }
 
+function toggleScreenerGrouping() {
+  screenerGrouped = !screenerGrouped;
+  saveScreenerState();
+  renderScreener();
+}
+
 function filteredScreenerRows() {
   if (!screenerData) return [];
   const q = (document.getElementById('screenerSearch')?.value || '').trim().toLowerCase();
@@ -267,13 +278,18 @@ function renderScreener() {
       : `+ Add all to watchlist${addable ? ` (${addable})` : ''}`;
   }
 
+  const groupBtn = document.getElementById('screenerGroupBtn');
+  if (groupBtn) groupBtn.setAttribute('aria-pressed', screenerGrouped ? 'true' : 'false');
+
   if (!rows.length) {
-    body.innerHTML = '<div class="screener-empty">No markets match these filters.</div>';
+    body.innerHTML = '<div class="screener-empty">No markets match these filters. '
+      + '<button type="button" class="screener-btn" onclick="clearScreenerFilters()">Reset filters</button></div>';
     return;
   }
 
-  // Group like the sidebar: categories as header rows in popularity order, markets
-  // beneath. The active column sorts WITHIN each category (default = natural order).
+  // Grouped: categories as header rows in popularity order, markets beneath, the active column
+  // sorting WITHIN each category (default = natural order). Ungrouped: one list, the column
+  // sorts across every market and each row names its category.
   const withinSort = (a, b) => {
     if (col === 'display_name') {
       const va = txt(a.display_name), vb = txt(b.display_name);
@@ -288,6 +304,8 @@ function renderScreener() {
   const groups = {};
   rows.forEach(r => { (groups[r.category] ||= []).push(r); });
   const cats = Object.keys(groups).sort((a, b) => catRank(a) - catRank(b));
+  // The natural order, used as the tie-break of a flat sort so equal rows keep the sidebar's order.
+  const natural = new Map(cats.flatMap(c => groups[c]).map((r, i) => [r, i]));
 
   const arrow = c => col === c ? `<span class="arrow">${dir > 0 ? '▲' : '▼'}</span>` : '';
   const th = (c, label) => `<th tabindex="0" data-focus-key="sort-${c}" aria-sort="${col === c ? (dir > 0 ? 'ascending' : 'descending') : 'none'}" onclick="sortScreener('${c}')">${label}${arrow(c)}</th>`;
@@ -296,22 +314,23 @@ function renderScreener() {
     return `<td class="screener-star"><button type="button" class="wl-star${inWatch ? ' on' : ''}" data-focus-key="star-${r.key}" aria-pressed="${inWatch}" aria-label="Watchlist: ${esc(r.display_name || r.key)}" onclick="screenerToggleWatch('${r.key}', event)" title="${inWatch ? 'Remove from watchlist' : 'Add to watchlist'}">${inWatch ? '★' : '☆'}</button></td>`;
   };
 
-  const bodyHtml = cats.map(cat => {
-    const head = `<tr class="screener-cat-head"><td colspan="6">${catIcon(cat)}${esc(cat)}</td></tr>`;
-    const items = groups[cat].slice().sort(withinSort).map(r => {
+  const rowHtml = r => {
       const s = setupScore(r);
       const full = Math.abs(s) === 3 ? (s > 0 ? ' setup-full-bull' : ' setup-full-bear') : '';
+      const catTag = screenerGrouped ? '' : `<span class="screener-cat-tag">${esc(r.category || '')}</span>`;
       return `<tr class="screener-row${full}" tabindex="0" data-focus-key="row-${r.key}" onclick="openScreenerMarket('${r.key}')">
         ${starCell(r)}
-        <td><span class="screener-name">${esc(r.display_name || r.key)}</span></td>
+        <td><span class="screener-name">${esc(r.display_name || r.key)}</span>${catTag}</td>
         <td>${setupBadge(r)}</td>
         <td>${sigBadge(r.seasonal)}</td>
         <td>${sigBadge(r.cot_hedge)}</td>
         <td class="sig-structure">${sigBadge(r.structure)}</td>
       </tr>`;
-    }).join('');
-    return head + items;
-  }).join('');
+  };
+  const bodyHtml = screenerGrouped
+    ? cats.map(cat => `<tr class="screener-cat-head"><td colspan="6">${catIcon(cat)}${esc(cat)}</td></tr>`
+        + groups[cat].slice().sort(withinSort).map(rowHtml).join('')).join('')
+    : [...natural.keys()].sort((a, b) => withinSort(a, b) || natural.get(a) - natural.get(b)).map(rowHtml).join('');
 
   const restoreFocus = keepFocusIn(body);   // sorting or starring from the keyboard re-renders the table
   body.innerHTML = `<table>
@@ -339,9 +358,9 @@ function openScreenerMarket(key) {
 // the seasonal dates come from screener.json's per-market seasonal_event (generator).
 
 const SIG_KEYS = ['seasonal', 'cot_hedge', 'structure'];
+// One name per signal on every surface: the Screener's columns, the Weekly Outlook's tags, the
+// chart head's badge, the Futures/Charts toggles and the Forex explainer.
 const SIG_LABEL = { seasonal: 'Seasonals', cot_hedge: 'COT Hedging', structure: 'Term Structure' };
-// Compact labels for the Weekly block's signal strip (the band is tighter than the table).
-const WK_SIG_SHORT = { seasonal: 'Seasonals', cot_hedge: 'Hedging', structure: 'Structure' };
 
 // Does a signal value match a direction? structure speaks premium/discount.
 function sigMatches(key, val, dir) {
@@ -417,11 +436,24 @@ function isoWeekNumber(d) {
   return 1 + Math.round((x - firstThu) / (7 * 864e5));
 }
 // The selected Weekly-Outlook week (this or next) as calendar bounds (Mon–Sun).
+// On a Saturday or Sunday the week that matters is the one ahead, not the one that has just
+// closed: the first button is then the coming week (the Seasonals tab shades its trading week
+// by the same rule). The buttons and the count line say which week they mean.
+function outlookOnWeekend() {
+  const d = new Date().getDay();
+  return d === 0 || d === 6;
+}
+function outlookWeekWords() {
+  return outlookOnWeekend()
+    ? { labels: ['Coming Week', 'Week After'], words: ['the coming week', 'the week after'] }
+    : { labels: ['This Week', 'Next Week'], words: ['this week', 'next week'] };
+}
 function selectedWeekRange() {
   const mon = startOfThisWeek(), sun = endOfThisWeek();
-  if (screenerWeekSel === 1) {
-    const nMon = new Date(mon); nMon.setDate(nMon.getDate() + 7);
-    const nSun = new Date(sun); nSun.setDate(nSun.getDate() + 7);
+  const shift = (outlookOnWeekend() ? 7 : 0) + (screenerWeekSel === 1 ? 7 : 0);
+  if (shift) {
+    const nMon = new Date(mon); nMon.setDate(nMon.getDate() + shift);
+    const nSun = new Date(sun); nSun.setDate(nSun.getDate() + shift);
     return { calStart: nMon, calEnd: nSun };
   }
   return { calStart: mon, calEnd: sun };
@@ -483,7 +515,8 @@ function wkBlock(r, setup, withChart) {
       : (v === 'bullish' ? 'up' : v === 'bearish' ? 'down' : 'na');
     const glyph = tone === 'up' ? '▲' : tone === 'down' ? '▼' : '–';
     const cls = `wk-sig2 ${tone}${k === 'structure' ? ' struct' : ''}${setup.missing.includes(k) ? ' miss' : ''}`;
-    return `<span class="${cls}"><span class="wk-sig2-lbl">${WK_SIG_SHORT[k]}</span><span class="wk-sig2-mark">${glyph}</span></span>`;
+    const word = v ? v.charAt(0).toUpperCase() + v.slice(1) : 'Neutral';
+    return `<span class="${cls}" title="${SIG_LABEL[k]}: ${word}"><span class="wk-sig2-lbl">${SIG_LABEL[k]}</span><span class="wk-sig2-mark" aria-hidden="true">${glyph}</span><span class="sr-only">${word}</span></span>`;
   }).join('');
   const meta = `<span class="wk-conv"><span class="wk-dots">${dots}</span><span class="wk-conv-label">${setup.count}/3</span></span>`
     + (withChart ? '<span class="wk-basis"></span><span class="wk-live-state" hidden></span>' : '');
@@ -543,7 +576,7 @@ function wkChartHtml(r, setup) {
 // category headers — the blocks just sit one under another with breathing room between
 // them), ordered by category popularity then market name so related markets still cluster.
 function wkCategorySection(title, items, emptyMsg, withChart) {
-  const header = title ? `<div class="wk-section-title">${title} <span class="wk-count">(${items.length})</span></div>` : '';
+  const header = title ? `<div class="wk-section-title" role="heading" aria-level="2">${title} <span class="wk-count">(${items.length})</span></div>` : '';
   if (!items.length) return header + `<div class="screener-empty">${emptyMsg}</div>`;
   const catRank = c => { const i = CATEGORY_POPULARITY.indexOf(c); return i === -1 ? 99 : i; };
   const body = items.slice()
@@ -587,12 +620,17 @@ function renderWeeklyOutlook() {
   }
 
   const wk = selectedWeekRange();
-  const weekWord = screenerWeekSel === 1 ? 'next week' : 'this week';
+  const weekNames = outlookWeekWords();
+  const weekWord = weekNames.words[screenerWeekSel === 1 ? 1 : 0];
 
   const { full, onsets } = weeklyOutlookSetups();
 
-  document.querySelectorAll('#screenerWeekly .wk-week-btn').forEach(btn =>
-    btn.classList.toggle('on', Number(btn.dataset.week) === screenerWeekSel));
+  document.querySelectorAll('#screenerWeekly .wk-week-btn').forEach(btn => {
+    const w = Number(btn.dataset.week);
+    btn.classList.toggle('on', w === screenerWeekSel);
+    btn.setAttribute('aria-pressed', w === screenerWeekSel ? 'true' : 'false');
+    btn.textContent = weekNames.labels[w === 1 ? 1 : 0];
+  });
   const wkEl = document.getElementById('screenerWeekLabel');
   if (wkEl) {
     const f = d => d.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
@@ -1071,7 +1109,7 @@ function wkDrawChart(el) {
         const net = cotValue(d);
         if (net === null || net === undefined) return;
         const x = cotLayout.xs[i], y = cotY(net), h = Math.abs(y - cotMid);
-        cbars += `<rect x="${(x - barW / 2).toFixed(1)}" y="${Math.min(y, cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${net >= hedge.threshold ? '#0ea679' : '#e53e3e'}" opacity="0.7" rx="1"/>`;
+        cbars += `<rect x="${(x - barW / 2).toFixed(1)}" y="${Math.min(y, cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${net >= hedge.threshold ? CHART_THEME.cotLong : CHART_THEME.cotShort}" opacity="0.7" rx="1"/>`;
       });
       // The level is drawn across the window only — that edge is what says where the program
       // starts on a chart whose price window reaches further back.
@@ -1107,7 +1145,7 @@ function wkDrawChart(el) {
   // The COT heading names the cohort the series is actually about (`cot_label` — not every
   // tracked book is the commercial one) and the program window, so the empty left of that
   // pane reads as the window's edge rather than as missing data.
-  const cotHead = `COT · ${cotLabel.toUpperCase()}${cotShown ? ' · 6M HEDGING PROGRAM' : ''}`;
+  const cotHead = cotShown ? `COT HEDGING · ${cotLabel.toUpperCase()} · 6M WINDOW` : `COT · ${cotLabel.toUpperCase()}`;
   const paneHeads = paneLabel(volumeTop, 'VOLUME') + paneLabel(oiTop, 'OPEN INTEREST') + paneLabel(cotTop, cotHead)
     + (spreadShown ? paneLabel(spreadTop, 'CALENDAR SPREAD') : '');
 

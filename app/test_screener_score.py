@@ -1,8 +1,10 @@
 # ── test_screener_score.py ── Stdlib-only unit tests for the screener alignment rule.
 # Run from app/:  python3 -m unittest test_screener_score -v
-# No network: screener_score is pure, and the summary fixture is an empty market.
+# No network: screener_score is pure; the summary fixtures are an empty market and
+# hand-built seasonal curves.
 
 import unittest
+from unittest import mock
 
 import screener
 
@@ -76,6 +78,55 @@ class SummaryRow(unittest.TestCase):
 
     def test_row_no_longer_carries_the_plain_cot_signal(self):
         self.assertNotIn("cot", self._row())
+
+
+def _ramp_curves(start=100, days=40, points=20.0):
+    """Four identical 365-day curves, flat at 100 except one linear rise: one bullish season."""
+    curve, level = [], 100.0
+    for d in range(365):
+        curve.append(level)
+        if start <= d < start + days:
+            level += points / days
+    return [list(curve) for _ in range(4)]
+
+
+class SeasonalDays(unittest.TestCase):
+    """`seasonal_days` is the gated 365-day sequence the Seasonals tab's timeline projects onto
+    real dates. It must be exactly the sequence the Seasonal badge reads, or a bar would sit
+    where the badge is neutral."""
+
+    def _row(self, curves):
+        by_cat = {"Grains": {"corn": {
+            "display_name": "Corn",
+            "continuous_contract": {"history": [], "seasonal_history": []},
+            "contracts": [], "cot_series": [], "calendar_spread_series": [],
+        }}}
+        return screener.build_screener_summary(by_cat, seasonal_curves={"corn": curves})[0]
+
+    def test_the_days_are_the_gated_sequence(self):
+        curves = _ramp_curves()
+        days = self._row(curves)["seasonal_days"]
+        expected = "".join({1: "+", -1: "-"}.get(v, "0")
+                           for v in screener._seasonal_gated_sequence(curves))
+        self.assertEqual(days, expected)
+        self.assertEqual(len(days), 365)
+        self.assertIn("+", days)
+
+    def test_no_usable_seasonal_has_no_days(self):
+        self.assertIsNone(self._row([])["seasonal_days"])
+
+    def test_the_sequence_is_built_once_per_market(self):
+        with mock.patch.object(screener, "_seasonal_gated_sequence",
+                               wraps=screener._seasonal_gated_sequence) as built:
+            self._row(_ramp_curves())
+        self.assertEqual(built.call_count, 1)
+
+    def test_signal_and_event_match_the_standalone_helpers(self):
+        curves = _ramp_curves()
+        row = self._row(curves)
+        self.assertEqual(row["seasonal"], screener._screener_seasonal_signal([], curves=curves))
+        self.assertEqual(row["seasonal_event"],
+                         screener._screener_seasonal_event([], curves=curves))
 
 
 if __name__ == "__main__":

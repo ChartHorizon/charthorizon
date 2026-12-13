@@ -863,8 +863,9 @@ function renderDrawToolbar() {
     + '<div class="draw-tool-sep"></div>'
     + _drawIconBtn('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', 'draw-action',
       `title="Delete selected (Del)" aria-label="Delete selected" onclick="deleteSelectedDrawing()"`)
-    + _drawIconBtn('<path d="M5 5l14 14M19 5L5 19"/>', 'draw-action',
-      `title="Clear all drawings" aria-label="Clear all drawings" onclick="clearAllDrawings()"`)
+    // An eraser, not an ×: directly under the trash can an × read as "close this bar".
+    + _drawIconBtn('<path d="M8.5 19.5 3.8 14.8a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l5.2 5.2a1.6 1.6 0 0 1 0 2.3L12.3 19.5"/><path d="M8.5 19.5H20"/><path d="m8.2 8.2 7.6 7.6"/>', 'draw-action',
+      `title="Clear all drawings on this contract (Undo in the notice)" aria-label="Clear all drawings" onclick="clearAllDrawings()"`)
     + '<div class="draw-tool-sep"></div>'
     + _drawIconBtn('<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13.5" r="3.2"/>', 'draw-action',
       `title="Screenshot — download the chart as PNG" aria-label="Chart screenshot" onclick="exportChartScreenshot()"`);
@@ -974,19 +975,45 @@ function _renderVisFlyout(btn) {
 function visToggleDrawings() { drawState.hideDrawings = !drawState.hideDrawings; renderDrawToolbar(); repaintChartForDrawings(); _renderVisFlyout(); }
 function visToggleIndicators() { setIndicatorsHidden(!indicatorsHidden()); renderDrawToolbar(); repaintChartForDrawings(); _renderVisFlyout(); }
 function visSetBoth(hide) { drawState.hideDrawings = hide; setIndicatorsHidden(hide); renderDrawToolbar(); repaintChartForDrawings(); _renderVisFlyout(); }
+// Put drawings that were just removed back into `key`'s list. Whatever was drawn since stays
+// (an Undo must not cost the line drawn in the meantime), and a returning drawing whose id has
+// been reused by then gets a fresh one, so selection and the object tree stay unambiguous.
+function _restoreDrawings(key, removed, atIndex) {
+  const list = drawingsForKey(key).slice();
+  const back = [];
+  removed.forEach(d => {
+    const taken = list.some(x => x.id === d.id) || back.some(x => x.id === d.id);
+    back.push(taken ? Object.assign({}, d, { id: nextDrawId(list.concat(back)) }) : d);
+  });
+  const at = Math.max(0, Math.min(atIndex == null ? 0 : atIndex, list.length));
+  list.splice(at, 0, ...back);
+  saveDrawingsForKey(key, list);
+  repaintChartForDrawings();
+}
 function deleteSelectedDrawing() {
   const key = currentDrawKey();
   if (!key || !drawState.selectedId) return;
-  saveDrawingsForKey(key, drawingsForKey(key).filter(d => d.id !== drawState.selectedId));
+  const before = drawingsForKey(key);
+  const at = before.findIndex(d => d.id === drawState.selectedId);
+  if (at < 0) return;
+  const removed = before[at];
+  saveDrawingsForKey(key, before.filter((d, i) => i !== at));
   drawState.selectedId = null;
   repaintChartForDrawings();
+  appNotice('Drawing deleted.', UNDO_NOTICE_MS, { label: 'Undo', run: () => _restoreDrawings(key, [removed], at) });
 }
+// Every drawing on the contract on screen. No question first: the Undo in the notice brings
+// them all back (see appNotice). An empty chart has nothing to clear and says nothing.
 function clearAllDrawings() {
   const key = currentDrawKey();
   if (!key) return;
+  const removed = drawingsForKey(key);
+  if (!removed.length) return;
   saveDrawingsForKey(key, []);
   drawState.selectedId = null;
   repaintChartForDrawings();
+  appNotice(`Cleared ${plural(removed.length, 'drawing')}.`, UNDO_NOTICE_MS,
+    { label: 'Undo', run: () => _restoreDrawings(key, removed, 0) });
 }
 
 // ── object tree: a side list of every drawing on the current chart; click a row to select it ──

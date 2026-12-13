@@ -426,17 +426,24 @@ function fxPairTile(p, tone) {
   </div>`;
 }
 
+// The shelves describe, they do not instruct: "Pairs to buy" read as advice under a risk
+// notice, on the Forex tab and on the bot's FX card alike. Only the empty line differs, because
+// only the card filters at FX_PAIR_MIN_SPREAD.
 function fxPairShelf(title, tone, rows) {
+  const card = _isCardMode();
   const note = tone === 'bearish'
-    ? 'Pairs to short · weakest base versus strongest quote'
-    : 'Pairs to buy · strongest base versus weakest quote';
+    ? 'Weakest base currency against the strongest quote'
+    : 'Strongest base currency against the weakest quote';
+  const empty = card
+    ? `No pair reaches ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()} today — no high-conviction divergence.`
+    : `No ${tone} pair today: no currency outscores another on this side.`;
   return `<div class="fx-pair-side ${tone}">
     <div class="fx-pair-side-head">
-      <div class="fx-pair-side-title ${tone}">${title}</div>
-      <div class="fx-pair-side-note">${note} · canonical FX notation</div>
+      <div class="fx-pair-side-title ${tone}" role="heading" aria-level="3">${title}</div>
+      <div class="fx-pair-side-note">${note}</div>
     </div>
     <div class="fx-pair-grid">
-      ${rows.length ? rows.map(p => fxPairTile(p, tone)).join('') : `<div class="fx-pair-empty">No pair reaches ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()} today — no high-conviction divergence.</div>`}
+      ${rows.length ? rows.map(p => fxPairTile(p, tone)).join('') : `<div class="fx-pair-empty">${empty}</div>`}
     </div>
   </div>`;
 }
@@ -471,16 +478,16 @@ function fxRateScoreTone(score) {
 
 function fxFilterLegend() {
   return `<div class="fx-detail-panel">
-    <div class="fx-detail-title">Heatmap Filter Logic</div>
-    <div class="fx-detail-copy">Final currency score = Seasonals + COT Hedging + Term Structure + Interest Rate Bias. Pair score = base currency score minus quote currency score, using fixed canonical FX notation.</div>
+    <div class="fx-detail-title" role="heading" aria-level="2">Heatmap Filter Logic</div>
+    <div class="fx-detail-copy">Currency score = Seasonals + COT Hedging + Term Structure + Interest Rate Bias. Pair score = base currency score minus quote currency score, with each pair written the way the market quotes it (EUR/USD, never USD/EUR).</div>
     <div class="fx-filter-line"><strong>Seasonals, COT Hedging:</strong> +1 bullish / -1 bearish · <strong>Term Structure:</strong> +1 premium / -1 discount · <strong>Interest Rates:</strong> +${FX_INTEREST_RATE_SCORE_RANGE} highest / -${FX_INTEREST_RATE_SCORE_RANGE} lowest, scaled across the FX basket.</div>
-    <div class="fx-filter-line"><strong>Pairs shown:</strong> the strongest divergences, ranked by score spread. A Telegram signal requires a spread of at least ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()} — quality over quantity.</div>
+    <div class="fx-filter-line"><strong>Pairs shown:</strong> the six widest score gaps on each side, widest first. From ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()} on a gap counts as a strong divergence; narrower pairs are drawn paler.</div>
   </div>`;
 }
 
 function fxInterestRateTable(rateRanking) {
   return `<div class="fx-detail-panel fx-rate-panel">
-    <div class="fx-detail-title">Interest Rates</div>
+    <div class="fx-detail-title" role="heading" aria-level="2">Interest Rates</div>
     <div class="fx-rate-table-wrap">
       <table class="fx-rate-table">
         <thead>
@@ -552,8 +559,11 @@ function renderFxSection() {
   bullishPairs.sort(bullPairSort);
   bearishPairs.sort(bearPairSort);
 
-  const topBullish = withFxPairHeat(bullishPairs.slice(0, 6));
-  const topBearish = withFxPairHeat(bearishPairs.slice(0, 6));
+  // A pair under FX_PAIR_MIN_SPREAD is tinted by its own spread alone (fxPairHeat with no
+  // intensity), so a 3/10 pair at the top of a weak day no longer looks like a strong one.
+  const muteWeak = rows => withFxPairHeat(rows).map(p => (p.spread >= FX_PAIR_MIN_SPREAD ? p : { ...p, heat: null }));
+  const topBullish = muteWeak(bullishPairs.slice(0, 6));
+  const topBearish = muteWeak(bearishPairs.slice(0, 6));
   const pairBoard = `<div class="fx-pair-board">
     ${fxPairShelf('Bullish Pairs', 'bullish', topBullish)}
     ${fxPairShelf('Bearish Pairs', 'bearish', topBearish)}
@@ -561,7 +571,7 @@ function renderFxSection() {
 
   el.innerHTML = `
     <div class="fx-head">
-      <div class="fx-title">FX Strength &amp; Pairs</div>
+      <div class="fx-title" role="heading" aria-level="2">FX Strength &amp; Pairs</div>
       <div class="fx-note">Signals (-3…+3) + rates (+/-${FX_INTEREST_RATE_SCORE_RANGE}) · total max +/-${fxMaxScore()}</div>
     </div>
     ${biasBoard}
@@ -617,7 +627,7 @@ function renderFxCard() {
         <div class="fxcard-meta">Exported ${esc(exportNowStamp())}</div>
       </div>
     </div>
-    <div class="fxcard-sub">Currency score = Seasonals + COT-Hedging + Term Structure + Interest-Rate Bias (−${fxMaxScore()}…+${fxMaxScore()}) · pairs filtered to spread ≥ ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()}</div>
+    <div class="fxcard-sub">Currency score = Seasonals + COT Hedging + Term Structure + Interest Rate Bias (−${fxMaxScore()}…+${fxMaxScore()}) · pairs filtered to spread ≥ ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()}</div>
     <div class="fx-bias-board">
       ${fxBiasColumn('long', 'Bullish / Long Bias', longBias)}
       ${fxBiasColumn('short', 'Bearish / Short Bias', shortBias)}
@@ -813,14 +823,14 @@ function fxAddPair(baseKey, quoteKey, event) {
 let fxPairState = null;
 let fxTradingViewWidgetSeq = 0;
 const FX_TV_INTERVALS = [
-  ['1', 'm1'],
-  ['5', 'm5'],
-  ['15', 'm15'],
-  ['60', 'h1'],
-  ['240', 'h4'],
-  ['D', 'daily'],
-  ['W', 'weekly'],
-  ['M', 'monthly'],
+  ['1', '1 min'],
+  ['5', '5 min'],
+  ['15', '15 min'],
+  ['60', '1 h'],
+  ['240', '4 h'],
+  ['D', 'Daily'],
+  ['W', 'Weekly'],
+  ['M', 'Monthly'],
 ];
 
 function fxTradingViewSymbol(baseCur, quoteCur) {
@@ -869,7 +879,7 @@ function fxTradingViewOverrides() {
 }
 
 function fxTimeframeButtons(activeInterval) {
-  return `<div class="fx-timeframe-bar" aria-label="Timeframes">${FX_TV_INTERVALS.map(([value, label]) =>
+  return `<div class="fx-timeframe-bar" aria-label="Interval">${FX_TV_INTERVALS.map(([value, label]) =>
     `<button class="fx-timeframe-btn${activeInterval === value ? ' active' : ''}" type="button" onclick="setFxTradingViewInterval('${value}')">${label}</button>`
   ).join('')}</div>`;
 }

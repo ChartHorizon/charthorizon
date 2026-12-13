@@ -50,6 +50,9 @@ const LINE_ICON_PATHS = {
   hourglass: '<path d="M6 2.5h12M6 21.5h12"/><path d="M7.5 2.5V5c0 3 4.5 4.5 4.5 7s-4.5 4-4.5 7v2.5M16.5 2.5V5c0 3-4.5 4.5-4.5 7s4.5 4 4.5 7v2.5"/>',
   pencil: '<path d="M15.5 4.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4z"/><path d="M13.5 6.5l3 3"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  foldRight: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M15 4v16"/><path d="M8 9.5 10.5 12 8 14.5"/>',
+  unfoldLeft: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M15 4v16"/><path d="M10.5 9.5 8 12l2.5 2.5"/>',
 };
 function lineIcon(name) {
   const paths = LINE_ICON_PATHS[name];
@@ -71,10 +74,10 @@ const CHART_THEME = {
   gridSoft:'#d9dee5',
   axis:'#aeb8c4',
   text:'#000000',
-  bull:'#6b89f0',         // LIGHT fallback (lightened blue/red; DARK theme overrides to TradingView green/red)
-  bullWick:'#91a6f1',
-  bear:'#f3795f',
-  bearWick:'#f3a08f',
+  bull:'#089981',         // LIGHT fallback (TradingView's light green/red; DARK overrides to its classic pair)
+  bullWick:'#089981',
+  bear:'#f23645',
+  bearWick:'#f23645',
   volume:'#8b98aa',
   volumeBull:'#0ea679',
   volumeBear:'#e53e3e',
@@ -84,9 +87,15 @@ const CHART_THEME = {
   oiYf:'#e8853a',         // yfinance fallback (estimated / lower quality)
   oiSeasonal:'#b45309',   // OI seasonal-tendency overlay (dashed, opt-in; never a card)
   spread:'#7c3aed',       // calendar spread (front - next)
-  spreadPremium:'#0ea679', // spread line above 0 (premium); own token, NOT bull — bull is blue in light
+  spreadPremium:'#0ea679', // spread line above 0 (premium); own token, NOT bull — a preset may recolour bull
   spreadDiscount:'#e53e3e', // spread line at or below 0 (discount); green/red like the volume pane
-  trend:'#000000'         // Macro-Shift user trend lines (black light / white dark)
+  trend:'#000000',        // Macro-Shift user trend lines (black light / white dark)
+  season5y:'#1a56db',     // Seasonals curves, each >= 3:1 on its theme's chart ground
+  season10y:'#9333ea',
+  season15y:'#0b8a63',
+  seasonMax:'#c75a12',
+  cotLong:'#0b8a63',      // COT bars: net long / above the hedging midpoint (dark: the bot cards' #0ea679)
+  cotShort:'#d63a3a'
 };
 const _CHART_THEME_VARS = {
   bg:'--chart-bg', grid:'--chart-grid', gridSoft:'--chart-grid-soft', axis:'--chart-axis', text:'--chart-text',
@@ -95,7 +104,9 @@ const _CHART_THEME_VARS = {
   oi:'--chart-oi', oiCftc:'--chart-oi-cftc', oiCme:'--chart-oi-cme', oiYf:'--chart-oi-yf',
   oiSeasonal:'--chart-oi-seasonal', spread:'--chart-spread',
   spreadPremium:'--chart-spread-premium', spreadDiscount:'--chart-spread-discount',
-  trend:'--chart-trend'
+  trend:'--chart-trend',
+  season5y:'--chart-season-5y', season10y:'--chart-season-10y', season15y:'--chart-season-15y', seasonMax:'--chart-season-max',
+  cotLong:'--chart-cot-long', cotShort:'--chart-cot-short'
 };
 // Pull the active theme's --chart-* tokens into CHART_THEME (mutates in place).
 function applyChartTheme() {
@@ -277,6 +288,12 @@ function _isPaperCard() {
 // "Standard" is the only built-in with colors:null (= CSS defaults); these carry explicit colors.
 const THEME_BUILTIN_PRESETS = {
   light: [
+    {
+      // The light theme's candles until 2026-12-13, kept for anyone who read up/down by them.
+      id: 'blue_coral_light', name: 'Blue/Coral', builtin: true,
+      style: { border: 'darken' },
+      colors: { '--chart-bull': '#6b89f0', '--chart-bull-wick': '#91a6f1', '--chart-bear': '#f3795f', '--chart-bear-wick': '#f3a08f' },
+    },
     {
       id: 'black_on_white', name: 'Black on White', builtin: true,
       style: { candle: 'hollow', wick: 'thin', width: 'normal', grid: 'normal' },
@@ -508,7 +525,12 @@ function readWatchlist() {
     const raw = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]');
     const unique = [];
     for (const key of raw) {
-      const valid = isFxPairKey(key) ? fxPairLegsValid(key) : !!INDEX[key];
+      // This runs while core.js loads, before forex.js has defined isFxPairKey / fxPairLegsValid:
+      // calling them here threw, the catch below returned [], and every reload started on an empty
+      // watchlist (the next add then saved over the stored one). A pair is kept as written here;
+      // renderWatchlist checks its legs once every file has loaded.
+      const isPair = typeof key === 'string' && key.startsWith('fxpair:');
+      const valid = isPair || !!INDEX[key];
       if (valid && !unique.includes(key)) unique.push(key);
     }
     return unique;
@@ -669,23 +691,119 @@ function appAsk({ title, message = '', value = null, confirmLabel = 'OK', danger
   });
 }
 let _appNoticeTimer = null;
-function appNotice(text, ms = 7000) {
+let _appNoticeAction = null;
+// `action` ({ label, run }) adds one button beside the text — the Undo of a destructive click.
+// Undo instead of asking first: the question would come before every Clear, the slip it guards
+// against is rare, and an Undo also covers the Delete key. A notice with an action is a status,
+// not an alert, and it does not take focus: the work under it carries on.
+function appNotice(text, ms = 7000, action = null) {
   let el = document.getElementById('appNotice');
   if (!el) {
     el = document.createElement('div');
     el.id = 'appNotice';
     el.className = 'app-notice';
-    el.setAttribute('role', 'alert');
     el.hidden = true;
-    el.innerHTML = '<span class="app-notice-text"></span><button type="button" class="app-notice-close" aria-label="Dismiss">' + lineIcon('close') + '</button>';
-    el.querySelector('button').addEventListener('click', () => { el.hidden = true; });
+    el.innerHTML = '<span class="app-notice-text"></span>'
+      + '<button type="button" class="app-notice-action" hidden></button>'
+      + '<button type="button" class="app-notice-close" aria-label="Dismiss">' + lineIcon('close') + '</button>';
+    el.querySelector('.app-notice-close').addEventListener('click', () => { el.hidden = true; _appNoticeAction = null; });
+    el.querySelector('.app-notice-action').addEventListener('click', () => {
+      const act = _appNoticeAction;
+      _appNoticeAction = null;
+      el.hidden = true;
+      clearTimeout(_appNoticeTimer);
+      if (act) act.run();
+    });
     document.body.appendChild(el);
   }
+  _appNoticeAction = action;
+  el.setAttribute('role', action ? 'status' : 'alert');
   el.querySelector('.app-notice-text').textContent = text;
+  const btn = el.querySelector('.app-notice-action');
+  btn.hidden = !action;
+  btn.textContent = action ? action.label : '';
   el.hidden = false;
   clearTimeout(_appNoticeTimer);
-  _appNoticeTimer = setTimeout(() => { el.hidden = true; }, ms);
+  _appNoticeTimer = setTimeout(() => { el.hidden = true; _appNoticeAction = null; }, ms);
 }
+// ── Settled-session dates ──
+// The board speaks two date dialects: a bar's 'YYYY-MM-DD' and config's genDate ('Dec 11, 2026',
+// _data_as_of_label in the generator). Both name a trading day, never a moment, so they are read
+// as local calendar days — `new Date('2026-12-11')` would be UTC midnight, the day before in the
+// Americas. Returns null for anything else rather than guessing.
+const _BOARD_MONTHS = { Jan:0, Feb:1, Mar:2, Apr:3, May:4, Jun:5, Jul:6, Aug:7, Sep:8, Oct:9, Nov:10, Dec:11 };
+function parseBoardDay(value) {
+  if (!value) return null;
+  if (value instanceof Date) return isNaN(value) ? null : new Date(value.getFullYear(), value.getMonth(), value.getDate());
+  const s = String(value).trim();
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  m = /^([A-Z][a-z]{2})\w*\.? (\d{1,2}),? (\d{4})$/.exec(s);
+  if (m && m[1] in _BOARD_MONTHS) return new Date(+m[3], _BOARD_MONTHS[m[1]], +m[2]);
+  return null;
+}
+// "Fri, Dec 11" — the weekday is the point: on a Sunday it says the board is Friday's.
+// The year only when the day is far away: a settle is days old, and "Thu, Dec 31, 2026" on
+// Jan 2 would widen the header for nothing.
+function fmtSettleDay(d) {
+  if (!d) return '–';
+  const opts = { weekday: 'short', month: 'short', day: 'numeric' };
+  if (Math.abs(Date.now() - d.getTime()) > 180 * 86400000) opts.year = 'numeric';
+  return d.toLocaleDateString('en-US', opts);
+}
+// Undo window for a destructive click: long enough to notice what went, short enough that a
+// stale Undo does not linger over the next piece of work.
+const UNDO_NOTICE_MS = 10000;
+// ── Selection state for assistive tech ──
+// Segment controls, toggles and the market lists mark their pick with a class (.active / .on),
+// which a screen reader never hears. One observer mirrors that class into aria-pressed (buttons
+// in a segment) and aria-current (the market you are on), so no renderer has to remember it and
+// a new one is covered the day it is written. Attributes only: nothing visible changes, and the
+// card-mode PNGs are drawn from SVG, never from these buttons.
+// Segments only: the drawing toolbar mixes tools with plain actions (Clear all, Undo), and an
+// action announced as a toggle would be wrong, so it stays out; so do the "Hide both" actions.
+const ARIA_PRESSED_SELECTOR = '.ctrl-btn, .fx-timeframe-btn, .set-seg, .draw-group-opt, '
+  + '.draw-ctx-btn, .draw-ctx-swatch, .smt-chip, .wk-week-btn, .screener-view-tab';
+const ARIA_CURRENT_SELECTOR = '.commodity-item';
+function _syncSelectionAria(el) {
+  if (!el || el.nodeType !== 1) return;
+  const on = el.classList.contains('active') || el.classList.contains('on');
+  if (el.matches(ARIA_PRESSED_SELECTOR) && !el.closest('.draw-vis-both')) {
+    const v = on ? 'true' : 'false';
+    if (el.getAttribute('aria-pressed') !== v) el.setAttribute('aria-pressed', v);
+  } else if (el.matches(ARIA_CURRENT_SELECTOR)) {
+    if (on) { if (el.getAttribute('aria-current') !== 'true') el.setAttribute('aria-current', 'true'); }
+    else if (el.hasAttribute('aria-current')) el.removeAttribute('aria-current');
+  }
+}
+function initSelectionAria() {
+  const all = `${ARIA_PRESSED_SELECTOR}, ${ARIA_CURRENT_SELECTOR}`;
+  document.querySelectorAll(all).forEach(_syncSelectionAria);
+  if (typeof MutationObserver !== 'function') return;
+  new MutationObserver(records => {
+    for (const r of records) {
+      if (r.type === 'attributes') { _syncSelectionAria(r.target); continue; }
+      r.addedNodes.forEach(n => {
+        if (n.nodeType !== 1 || n.namespaceURI === 'http://www.w3.org/2000/svg') return;   // chart SVGs hold no controls
+        _syncSelectionAria(n);
+        n.querySelectorAll(all).forEach(_syncSelectionAria);
+      });
+    }
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+}
+
+// The rendered width of SVG label text in the app's face, for layouts that cannot wrap (a legend
+// inside an exported SVG). Falls back to an estimate where a canvas is not available.
+let _svgTextCtx = null;
+function svgTextWidth(text, px = 10, weight = 400) {
+  try {
+    _svgTextCtx = _svgTextCtx || document.createElement('canvas').getContext('2d');
+    _svgTextCtx.font = `${weight} ${px}px Geist, system-ui, sans-serif`;
+    return _svgTextCtx.measureText(String(text)).width;
+  } catch (e) { return String(text).length * px * 0.62; }
+}
+
+function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's')}`; }
 
 // ── Keyboard accelerators (power users) ──
 // 1–7 jump to the seven top tabs (in nav order), t toggles theme, / focuses the
@@ -700,9 +818,20 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (document.body.classList.contains('card-mode') || document.body.classList.contains('fx-card-mode')) return;
   if (document.querySelector('dialog[open]')) return;   // an open question keeps its keys: no tab switch behind it
+  if (e.target.classList && e.target.classList.contains('aside-filter-input') && asideFilterKey(e)) return;
   const typing = _isTypingTarget(e.target);
   if (e.key === 'Escape' && typing) { e.target.blur(); return; }
   if (typing) return;
+  if (e.target.classList && e.target.classList.contains('commodity-item')
+      && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+    e.preventDefault();
+    if (e.key === 'Home' || e.key === 'End') {
+      const items = _sidebarItems(e.target.closest('aside'));
+      const t = e.key === 'Home' ? items[0] : items[items.length - 1];
+      if (t) { t.focus(); t.scrollIntoView({ block: 'nearest' }); }
+    } else moveSidebarFocus(e.target, e.key === 'ArrowDown' ? 1 : -1);
+    return;
+  }
   // Rows, sortable headers and tiles that open something take focus (tabindex="0") without being
   // buttons, so Enter and Space did nothing on them. Give them a button's keys.
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[tabindex="0"][onclick]:not(a, button)')) {
@@ -715,6 +844,9 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault(); toggleTheme();
   } else if (e.key === '/') {
     e.preventDefault();
+    // On a tab with a market list, "/" filters that list; everywhere else it searches the Screener.
+    const f = visibleSidebarFilter();
+    if (f) { f.focus(); f.select(); return; }
     switchPage('screener');
     const s = document.getElementById('screenerSearch');
     if (s) { s.focus(); s.select(); }
@@ -757,7 +889,44 @@ function watchlistQuote(key) {
   return { close, pct, decimals: cfg.tick_decimals ?? 2, unit: cfg.unit || '' };
 }
 
-let _watchlistWasEmpty = null;   // renderWatchlist: did the last render collapse the column?
+let _watchlistWasEmpty = null;   // renderWatchlist: the column's last shape ('empty' | 'folded' | 'open')
+
+// ── Watchlist fold ──
+// A filled watchlist can fold to the same 52px rail an empty one uses, so a narrow window gives
+// its chart the width: below WATCHLIST_AUTO_FOLD_PX it folds on its own, and the fold button
+// overrides that either way. A choice that matches the window's own default is stored as no
+// choice, so the width decides again. Never in card mode: the bot's cards are drawn at the
+// Futures column's width (see renderWatchlist).
+const WATCHLIST_FOLD_KEY = 'charthorizon.watchlistFold.v1';   // 'folded' | 'open' | absent = by width
+const WATCHLIST_AUTO_FOLD_PX = 1200;
+function _watchlistFoldPref() {
+  try { const v = localStorage.getItem(WATCHLIST_FOLD_KEY); return v === 'folded' || v === 'open' ? v : null; } catch (e) { return null; }
+}
+function watchlistFolded() {
+  if (_isCardMode()) return false;
+  const pref = _watchlistFoldPref();
+  return pref ? pref === 'folded' : window.innerWidth < WATCHLIST_AUTO_FOLD_PX;
+}
+function toggleWatchlistFold() {
+  const next = !watchlistFolded();
+  const byWidth = window.innerWidth < WATCHLIST_AUTO_FOLD_PX;
+  try {
+    if (next === byWidth) localStorage.removeItem(WATCHLIST_FOLD_KEY);
+    else localStorage.setItem(WATCHLIST_FOLD_KEY, next ? 'folded' : 'open');
+  } catch (e) {}
+  renderWatchlist();
+  const btn = document.querySelector('.page-view:not([hidden]) .watchlist-fold');
+  if (btn) btn.focus();
+}
+function _watchlistShape() {
+  const empty = !watchlist.length && !_isCardMode();
+  return empty ? 'empty' : (watchlistFolded() ? 'folded' : 'open');
+}
+// Crossing the auto-fold width re-renders the column (renderWatchlist then fires the resize the
+// charts redraw on; the second pass finds the shape unchanged and stops).
+window.addEventListener('resize', () => {
+  if (_watchlistWasEmpty !== null && _watchlistShape() !== _watchlistWasEmpty) renderWatchlist();
+});
 
 function renderWatchlist() {
   watchlist = watchlist.filter(key => isFxPairKey(key) ? fxPairLegsValid(key) : INDEX[key]);
@@ -765,6 +934,7 @@ function renderWatchlist() {
   // the collapsed column widened the chart from 880 to 1055, changing every card's proportions.
   const empty = !watchlist.length && !document.body.classList.contains('card-mode')
     && !new URLSearchParams(location.search).has('card');
+  const folded = !empty && watchlistFolded();
   document.querySelectorAll('.watchlist-sidebar').forEach(panel => {
     const context = panel.dataset.watchlistContext || activePage();
     const activeKey = activeMarketKey(context);
@@ -775,11 +945,33 @@ function renderWatchlist() {
     // An empty list collapses its column to a rail (styles.css, "An empty watchlist").
     panel.classList.toggle('is-empty', empty);
     panel.parentElement?.classList.toggle('watchlist-collapsed', empty);
+    panel.classList.toggle('is-folded', folded);
+    panel.parentElement?.classList.toggle('watchlist-folded', folded);
+    const head = panel.querySelector('.watchlist-head');
+    let fold = panel.querySelector('.watchlist-fold');
+    if (!fold && head) {
+      fold = document.createElement('button');
+      fold.type = 'button';
+      fold.className = 'watchlist-fold';
+      fold.onclick = toggleWatchlistFold;
+      head.prepend(fold);
+    }
+    if (fold) {
+      const n = watchlist.length;
+      const label = folded ? `Show watchlist (${n === 1 ? '1 market' : n + ' markets'})` : 'Fold watchlist';
+      fold.hidden = empty;
+      fold.innerHTML = lineIcon(folded ? 'unfoldLeft' : 'foldRight');
+      fold.title = label;
+      fold.setAttribute('aria-label', label);
+      fold.setAttribute('aria-expanded', String(!folded));
+    }
     if (addBtn) {
       const exists = watchlist.includes(activeKey);
       const name = INDEX[activeKey] ? INDEX[activeKey].display_name : 'this market';
       addBtn.disabled = exists;
-      addBtn.textContent = exists ? 'Saved' : (empty ? '+' : '+ Market');
+      // On the folded rail a saved market shows a check, not a greyed "+" that reads as unavailable.
+      if (folded) addBtn.innerHTML = exists ? lineIcon('check') : '+';
+      else addBtn.textContent = empty ? '+' : (exists ? 'Saved' : '+ Market');
       addBtn.title = `Add ${name} to your watchlist`;
       addBtn.setAttribute('aria-label', exists ? `${name} is in your watchlist` : `Add ${name} to your watchlist`);
     }
@@ -810,8 +1002,10 @@ function renderWatchlist() {
   });
   // Collapsing or reopening the column changes the width every chart was drawn at; the resize
   // handlers (boot.js, the Weekly Outlook, the Charts tab) redraw them.
-  if (_watchlistWasEmpty !== null && _watchlistWasEmpty !== empty) window.dispatchEvent(new Event('resize'));
-  _watchlistWasEmpty = empty;
+  const shape = empty ? 'empty' : (folded ? 'folded' : 'open');
+  const changed = _watchlistWasEmpty !== null && _watchlistWasEmpty !== shape;
+  _watchlistWasEmpty = shape;
+  if (changed) window.dispatchEvent(new Event('resize'));
 }
 
 async function openWatchlistMarket(key, context = activePage()) {
@@ -981,16 +1175,82 @@ function buildCommoditySidebarHtml(idPrefix, clickHandler) {
   }
   const rank = c => { const i = CATEGORY_POPULARITY.indexOf(c); return i === -1 ? 99 : i; };
   const orderedCats = Object.keys(cats).sort((a, b) => rank(a) - rank(b));
-  let html = '';
+  // 39 markets in one column: a filter on top ("/" focuses it on these tabs), and the arrow keys
+  // walk the list (see the keydown handler above and moveSidebarFocus).
+  let html = `<div class="aside-filter"><input type="search" class="aside-filter-input" placeholder="Filter markets  /"
+      aria-label="Filter markets" autocomplete="off" spellcheck="false" oninput="filterCommoditySidebar(this)"></div>`;
   for (const cat of orderedCats) {
     html += `<div class="aside-section">
-      <div class="aside-label">${catIcon(cat)}${esc(cat)}</div>`;
+      <div class="aside-label" role="heading" aria-level="2">${catIcon(cat)}${esc(cat)}</div>`;
     for (const [k, v] of cats[cat]) {
-      html += `<button class="commodity-item" id="${idPrefix}-${k}" type="button" onclick="${clickHandler}('${k}')">${esc(v.display_name)}</button>`;
+      html += `<button class="commodity-item" id="${idPrefix}-${k}" type="button" data-filter="${esc(_sidebarFilterWords(v.display_name, k, cat))}" onclick="${clickHandler}('${k}')">${esc(v.display_name)}</button>`;
     }
     html += `</div>`;
   }
+  html += `<div class="aside-filter-empty" hidden>No market matches.</div>`;
   return html;
+}
+
+// A market's filter text: every word of its name, key and category, each also with its punctuation
+// dropped ("E-mini S&P 500" answers to "e", "mini", "emini", "s", "p", "sp", "500"). Matching is by
+// word start, so "co" finds Copper, Corn and Cocoa and not Bitcoin.
+function _sidebarFilterWords(name, key, cat) {
+  const words = new Set();
+  `${name} ${key.replace(/_/g, ' ')} ${cat}`.toLowerCase().split(/\s+/).forEach(part => {
+    const joined = part.replace(/[^a-z0-9]/g, '');
+    if (joined) words.add(joined);
+    part.split(/[^a-z0-9]+/).forEach(w => { if (w) words.add(w); });
+  });
+  return ' ' + [...words].join(' ');
+}
+
+// Show only the markets that have a word starting with every typed word; a category with none
+// left disappears with its heading.
+function filterCommoditySidebar(input) {
+  const aside = input && input.closest('aside');
+  if (!aside) return;
+  const words = input.value.toLowerCase().split(/\s+/).map(w => w.replace(/[^a-z0-9]/g, '')).filter(Boolean);
+  let shown = 0;
+  aside.querySelectorAll('.aside-section').forEach(sec => {
+    let any = false;
+    sec.querySelectorAll('.commodity-item').forEach(btn => {
+      const hit = words.every(w => (btn.dataset.filter || '').includes(' ' + w));
+      btn.hidden = !hit;
+      if (hit) { any = true; shown++; }
+    });
+    sec.hidden = !any;
+  });
+  const empty = aside.querySelector('.aside-filter-empty');
+  if (empty) empty.hidden = shown > 0;
+  aside.classList.toggle('is-filtering', words.length > 0);   // drops the dividers between what is left
+}
+
+// The visible market buttons of one sidebar, in order.
+function _sidebarItems(aside) {
+  return aside ? [...aside.querySelectorAll('.commodity-item')].filter(b => !b.hidden && !b.closest('[hidden]')) : [];
+}
+// ↑ / ↓ between markets (Home / End to the ends); ↑ from the first goes back to the filter.
+function moveSidebarFocus(from, step) {
+  const aside = from.closest('aside');
+  const items = _sidebarItems(aside);
+  const i = items.indexOf(from);
+  if (step === -1 && i <= 0) { aside.querySelector('.aside-filter-input')?.focus(); return; }
+  const next = items[Math.max(0, Math.min(items.length - 1, i + step))];
+  if (next) { next.focus(); next.scrollIntoView({ block: 'nearest' }); }
+}
+// Keys inside the filter: ↓ to the first match, Enter opens it, Esc clears before it leaves.
+// Returns true when the key was handled here.
+function asideFilterKey(e) {
+  const input = e.target, aside = input.closest('aside');
+  const first = _sidebarItems(aside)[0];
+  if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); return true; }
+  if (e.key === 'Enter' && first && input.value.trim()) { e.preventDefault(); first.click(); first.focus(); return true; }
+  if (e.key === 'Escape' && input.value) { e.preventDefault(); input.value = ''; filterCommoditySidebar(input); return true; }
+  return false;
+}
+// The filter of the market list on screen, if this tab has one and it is visible.
+function visibleSidebarFilter() {
+  return [...document.querySelectorAll('.aside-filter-input')].find(i => i.offsetParent !== null) || null;
 }
 
 function initSidebar() {

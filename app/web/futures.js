@@ -94,6 +94,22 @@ async function refreshOverviewChart() {
 }
 
 
+// A click on a forward-curve row redraws the chart above the table, which by then is usually
+// scrolled out of view: the only visible effect was the row's highlight. Bring the chart card
+// back under the header. Not for Enter / Space (a synthetic click, detail 0): a keyboard user
+// keeps their place in the table, and the row's highlight confirms the pick.
+function pickCurveRow(index, ev) {
+  selectCurveContract(index);
+  if (ev && ev.detail === 0) return;
+  const card = document.querySelector('#overviewPage .chart-card');
+  const header = document.querySelector('header');
+  if (!card) return;
+  const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+  if (card.getBoundingClientRect().top >= headerBottom) return;   // its head is already on screen
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  card.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+}
+
 async function selectCurveContract(index, fallbackToContinuous = false) {
   const cfg = getCurrentCfg();
   if (!cfg || !cfg.contracts || !cfg.contracts[index]) return;
@@ -154,7 +170,7 @@ function renderTable(cfg) {
     const delivery = esc(c.delivery_month_label || c.label || '');
     const contractSymbol = [c.contract_symbol, c.yf_symbol].filter(Boolean).join(' · ');
     const active = chartState.chartMode === 'contract' && chartState.contractSymbol === c.yf_symbol;
-    return `<tr class="curve-row ${active ? 'active' : ''}" tabindex="0" data-focus-key="curve-${i}" onclick="selectCurveContract(${i})" title="Show this contract in the main chart">
+    return `<tr class="curve-row ${active ? 'active' : ''}" tabindex="0" data-focus-key="curve-${i}" onclick="pickCurveRow(${i}, event)" title="Show this contract in the main chart">
       <td><span class="contract-label">${delivery}${fb}</span><div class="contract-sym">Single contract · ${esc(contractSymbol)}</div></td>
       <td>${price!==null?price:'<span class="na">n/a</span>'}</td>
       <td class="${up?'pos':'neg'}">${chg!==null?(up?'+':'')+chg:'<span class="na">–</span>'}</td>
@@ -206,9 +222,11 @@ async function switchCommodity(key) {
   document.getElementById('mobileSelect').value = key;
   document.getElementById('chartCat').textContent = meta.category;
   document.getElementById('chartName').textContent = meta.display_name;
+  renderChartSetup('chartSetup', key);
 
   document.getElementById('chartBody').innerHTML =
     '<div class="chart-empty">Loading ' + meta.category + ' data...</div>';
+  renderChartHeadQuote(document.getElementById('chartBody'), [], 0);   // the new market's quote lands with its chart
   document.getElementById('specCard').innerHTML = '';
 
   const catData = await loadCategory(meta.slug);
@@ -291,9 +309,36 @@ function futuresSetupChip(item) {
   return `<button type="button" class="setup-chip ${bull ? 'bull' : 'bear'}" onclick="openScreenerMarket('${r.key}')" title="${esc(futuresHeatTitle(r, setup))}">${bull ? '▲' : '▼'} ${esc(r.display_name)}</button>`;
 }
 
+// The market's three signals beside its name in the chart head: one dot per signal, in SIG_KEYS
+// order, and the setup they add up to. Read off screener.json through screenerSetup() like the
+// 3/3 strip above the chart, so the two cannot disagree; a click opens the market's Screener row.
+// Futures and the Charts tab share one selected market, so both slots follow it.
+function renderChartSetup(slotId, key) {
+  const el = document.getElementById(slotId);
+  if (!el) return;
+  const r = (Array.isArray(screenerData) && key) ? screenerData.find(x => x && x.key === key) : null;
+  if (!r) { el.innerHTML = ''; return; }
+  const setup = screenerSetup(r);
+  const dots = SIG_KEYS.map(k => {
+    const d = sigMatches(k, r[k], 'bullish') ? 'up' : sigMatches(k, r[k], 'bearish') ? 'down' : 'off';
+    return `<i class="cs-dot ${d}"></i>`;
+  }).join('');
+  const sigText = SIG_KEYS.map(k => `${SIG_LABEL[k]} ${r[k] || 'neutral'}`).join(' · ');
+  const cls = setup ? (setup.dir === 'bullish' ? 'bull' : 'bear') : 'none';
+  const label = setup ? `${setup.count}/3 ${setup.dir === 'bullish' ? '▲' : '▼'}` : 'No setup';
+  const said = setup ? `${setup.count} of 3 signals ${setup.dir}` : 'no setup, fewer than 2 signals agree';
+  const full = `${r.display_name}: ${said} (${sigText}). Opens the Screener.`;
+  el.innerHTML = `<button type="button" class="chart-setup ${cls}" onclick="openScreenerMarket('${r.key}')" title="${esc(full)}" aria-label="${esc(full)}">`
+    + `<span class="cs-dots" aria-hidden="true">${dots}</span>${label}</button>`;
+}
+
 function renderFuturesHeat() {
   const el = document.getElementById('futuresHeatSection');
   if (!el) return;
+  // Runs whenever screener.json (re)loads — at boot and after every refresh — which is exactly
+  // when the chart heads' setup badges can change too.
+  renderChartSetup('chartSetup', currentKey);
+  renderChartSetup('bigchartSetup', currentKey);
   if (!Array.isArray(screenerData) || !screenerData.length) { el.hidden = true; el.innerHTML = ''; return; }
 
   const setups = screenerData
