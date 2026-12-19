@@ -53,6 +53,7 @@ class _Handler(start.DashboardHandler):
 
     def __init__(self, path):
         self.path = path
+        self.headers = {}
         self.sent = []
 
     def _send_json(self, status, payload):

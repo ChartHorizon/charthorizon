@@ -146,10 +146,16 @@ def _drop_unsettled_tail(rows, now_et=None):
     Fully-elapsed prior sessions are never dropped — a low-volume *past* day (e.g. a
     half-session holiday) is a legitimate settled bar, so stored history is preserved.
     A genuine same-day half-session is simply picked up on the next refresh, by which
-    point it is a prior, fully-settled day."""
+    point it is a prior, fully-settled day.
+
+    (2) applies only on the evening of the settle itself (New York date == cutoff). From the
+    next calendar day on the cutoff session is over by any definition, and a thin bar is just a
+    thin session: an `=F` sitting on its expiring month, or a spot month that prints no
+    volume."""
     if not rows:
         return rows
     rows = list(rows)
+    now_et = now_et or _eastern_now()
     cutoff = _latest_settled_eod_date(now_et)
     # (1) forming bars beyond the settled cutoff
     while rows:
@@ -158,8 +164,9 @@ def _drop_unsettled_tail(rows, now_et=None):
             rows.pop()
         else:
             break
-    # (2) a partial current-session bar (date >= cutoff) that is not a finished session
-    if rows:
+    # (2) a partial current-session bar (date >= cutoff) that is not a finished session —
+    # only while that session's own evening lasts in New York (see the docstring).
+    if rows and now_et.date() == cutoff:
         d = _bar_date(rows[-1])
         if d is not None and d >= cutoff:
             recent = [v for v in (r.get("volume") for r in rows[-1 - YF_VOLUME_SUSPECT_LOOKBACK:-1])

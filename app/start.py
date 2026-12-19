@@ -1130,7 +1130,7 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             symbol = (qs.get("symbol") or [""])[0].strip()
             period = (qs.get("period") or ["5y"])[0].strip() or "5y"
             if not re.fullmatch(r"[A-Za-z0-9_.=-]{2,32}", symbol):
-                self._send_json(400, {"error": "Ungueltiges Symbol"})
+                self._send_json(400, {"error": "Invalid symbol"})
                 return
             if period not in {"6mo", "1y", "2y", "5y", "max"}:
                 period = "5y"
@@ -1166,7 +1166,7 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 return
             symbol = (qs.get("symbol") or [""])[0].strip()   # single form (back-compat)
             if not re.fullmatch(r"[A-Za-z0-9_.=-]{2,32}", symbol):
-                self._send_json(400, {"error": "Ungueltiges Symbol"})
+                self._send_json(400, {"error": "Invalid symbol"})
                 return
             payload = live_quote_payload(symbol)
             if retry > 0:
@@ -1178,8 +1178,25 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
 
         super().do_GET()
 
+    def _post_from_this_app(self):
+        """Whether a POST may change state: it comes from this app's own page, or from no page.
+
+        A browser always sends Origin on a POST; a script (curl) sends none. The Origin must
+        name a loopback host and be the very host:port the request was sent to."""
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        parts = urllib.parse.urlsplit(origin)
+        if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        host = self.headers.get("Host")
+        return host is None or parts.netloc.lower() == host.strip().lower()
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        if not self._post_from_this_app():
+            self._send_json(403, {"error": "refused: not sent by this app's page"})
+            return
         if parsed.path == "/api/refresh":
             # The manual button always runs. The generator still ingests settled
             # EoD only — never intraday.

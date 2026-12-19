@@ -40,9 +40,9 @@ def _read(path):
 class _Handler(start.DashboardHandler):
     """The request handler with its socket amputated (as in test_risk_notice)."""
 
-    def __init__(self, path, body=b""):
+    def __init__(self, path, body=b"", headers=None):
         self.path = path
-        self.headers = {"Content-Length": str(len(body))}
+        self.headers = {"Content-Length": str(len(body)), **(headers or {})}
         self.rfile = io.BytesIO(body)
         self.sent = []
 
@@ -128,6 +128,61 @@ class EndpointTests(unittest.TestCase):
         with mock.patch.object(update_check, "_save", side_effect=OSError("read-only")):
             status, _ = self.post({"auto": False})
         self.assertEqual(status, 500)
+
+
+class ForeignPageTests(unittest.TestCase):
+    """Only this app's own page, or a client that is no page at all, changes state by POST."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.dir)
+        patcher = mock.patch.object(update_check, "fetch_release_doc",
+                                    side_effect=AssertionError("must not ask"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def post(self, path, origin, host="127.0.0.1:8000", body=b'{"auto": true}'):
+        headers = {"Host": host}
+        if origin is not None:
+            headers["Origin"] = origin
+        h = _Handler(path, body, headers)
+        h.do_POST()
+        return h.sent[-1][0]
+
+    def test_a_foreign_site_cannot_switch_the_update_check_on(self):
+        self.assertEqual(self.post("/api/update-check", "https://evil.example"), 403)
+        self.assertFalse(start.update_check_payload()["auto"])
+
+    def test_a_foreign_site_cannot_accept_the_risk_notice(self):
+        self.assertEqual(self.post("/api/risk-notice-ack", "https://evil.example", body=b""), 403)
+        self.assertFalse(start.risk_notice_payload()["accepted"])
+
+    def test_a_foreign_site_cannot_start_a_refresh(self):
+        with mock.patch.object(start, "start_background_refresh") as kick:
+            self.assertEqual(self.post("/api/refresh", "https://evil.example", body=b""), 403)
+        kick.assert_not_called()
+
+    def test_a_rebound_name_is_not_the_app(self):
+        # Origin and Host agree, but the name is not a loopback one.
+        self.assertEqual(self.post("/api/update-check", "http://evil.example:8000",
+                                   host="evil.example:8000"), 403)
+
+    def test_another_local_port_is_not_the_app(self):
+        self.assertEqual(self.post("/api/update-check", "http://127.0.0.1:3000"), 403)
+
+    def test_an_opaque_origin_is_refused(self):
+        self.assertEqual(self.post("/api/update-check", "null"), 403)
+
+    def test_the_app_page_itself_goes_through(self):
+        self.assertEqual(self.post("/api/update-check", "http://127.0.0.1:8000"), 200)
+        self.assertEqual(self.post("/api/update-check", "http://localhost:8001",
+                                   host="localhost:8001", body=b'{"auto": false}'), 200)
+
+    def test_a_client_without_origin_is_not_a_browser_page(self):
+        self.assertEqual(self.post("/api/update-check", None), 200)
 
 
 class PageRulesTests(unittest.TestCase):

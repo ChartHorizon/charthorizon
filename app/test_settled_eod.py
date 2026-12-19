@@ -19,6 +19,7 @@ from datetime import date, datetime
 from unittest import mock
 
 import commodity_dashboard as cd
+import series_utils
 import start
 import yahoo_gateway
 
@@ -64,6 +65,49 @@ class LatestSettledEodTest(unittest.TestCase):
         payload = start.settled_eod_payload(_et(2026, 9, 11, 17, 27))
         self.assertEqual(payload["settled_eod"], "2026-09-10")
         self.assertEqual(payload["settle_ready_et"], "17:30")
+
+
+def _sessions_until(last_day, count, volume):
+    """`count` weekday bars ending on `last_day`, each with `volume`."""
+    out, d = [], date.fromisoformat(last_day)
+    while len(out) < count:
+        if d.weekday() < 5:
+            out.append({"date": d.isoformat(), "open": 1.0, "high": 1.0, "low": 1.0,
+                        "close": 1.0, "volume": volume})
+        d = date.fromordinal(d.toordinal() - 1)
+    return out[::-1]
+
+
+class UnsettledTailTest(unittest.TestCase):
+    """A thin bar may be held back as "still forming" only on the evening of its own settle."""
+
+    def _thin_friday(self, volume):
+        rows = _sessions_until("2026-12-17", 20, 200000)
+        rows.append({"date": "2026-12-18", "open": 1.0, "high": 1.0, "low": 1.0,
+                     "close": 1.0, "volume": volume})
+        return rows
+
+    def test_a_thin_settled_bar_survives_the_weekend(self):
+        rows = series_utils._drop_unsettled_tail(self._thin_friday(2000), _et(2026, 12, 19, 14, 0))
+        self.assertEqual(rows[-1]["date"], "2026-12-18")
+
+    def test_a_zero_volume_settled_bar_survives_the_next_morning(self):
+        rows = _sessions_until("2026-12-17", 20, 12)
+        rows.append({"date": "2026-12-18", "open": 1.0, "high": 1.0, "low": 1.0,
+                     "close": 1.0, "volume": 0})
+        kept = series_utils._drop_unsettled_tail(rows, _et(2026, 12, 21, 9, 0))
+        self.assertEqual(kept[-1]["date"], "2026-12-18")
+
+    def test_on_the_settle_evening_a_thin_bar_is_still_held_back(self):
+        rows = series_utils._drop_unsettled_tail(self._thin_friday(2000), _et(2026, 12, 18, 17, 45))
+        self.assertEqual(rows[-1]["date"], "2026-12-17")
+
+    def test_a_bar_past_the_settled_session_is_always_dropped(self):
+        rows = self._thin_friday(200000)
+        rows.append({"date": "2026-12-21", "open": 1.0, "high": 1.0, "low": 1.0,
+                     "close": 1.0, "volume": 200000})
+        kept = series_utils._drop_unsettled_tail(rows, _et(2026, 12, 21, 9, 0))
+        self.assertEqual(kept[-1]["date"], "2026-12-18")
 
 
 class ContractHistoryFreshnessTest(unittest.TestCase):
