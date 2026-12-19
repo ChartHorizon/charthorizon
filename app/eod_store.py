@@ -10,8 +10,8 @@ website; this database is the long-term source of truth.
 Design (per DATA_STRATEGY.md):
   - ohlcv_bars        : daily OHLCV per market (yfinance)
   - total_volume      : daily total volume per market
-  - open_interest     : open interest per market (CFTC weekly only)
-  - cot               : weekly COT per market (CFTC)
+  - open_interest     : open interest per market (CFTC reports only)
+  - cot               : COT per market (CFTC; weekly, twice weekly since 2026-12-16)
   - calendar_spread   : daily front-minus-next calendar spread per market
   - market_meta       : per-market descriptive fields + last refresh / quality
 

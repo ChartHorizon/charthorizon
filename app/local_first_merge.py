@@ -346,7 +346,7 @@ def _choose_fresh_or_previous_spread(fresh_series, previous_series):
 def _oi_series_from_cot(cot_series):
     """Builds a weekly OI base series from the CFTC COT data (field `oi`).
 
-    CFTC reports total open interest every week (Tuesdays), going back years.
+    CFTC reports total open interest with every COT report (weekly on Tuesdays until 2026-12-16, Mondays and Wednesdays since), going back years.
     This is the only Open Interest source used for the launch build.
     """
     rows = []

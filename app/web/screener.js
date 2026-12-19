@@ -1039,7 +1039,7 @@ function wkDrawChart(el) {
     }
   }
 
-  // OI pane (daily OI when present, otherwise the weekly CFTC OI from the COT series).
+  // OI pane (daily OI when present, otherwise the CFTC report OI from the COT series).
   const cotSeries = (typeof normalizeCotSeries === 'function') ? normalizeCotSeries(cfg.cot_series || []) : [];
   const visCot = cotSeries.filter(inVisibleRange);
   const oiTop = volumeTop + volumeH + gap;
@@ -1099,9 +1099,8 @@ function wkDrawChart(el) {
       const cotLo = hedge.min - cotPad, cotHi = hedge.max + cotPad, cotSpan = (cotHi - cotLo) || 1;
       const cotY = v => cotTop + (1 - (v - cotLo) / cotSpan) * cotH;
       const cotMid = cotY(hedge.threshold);
-      // Same rule as the Futures pane (chart.js), through the same helper: anchored to the
-      // shared time axis at both ends, evenly spaced in between, never an even division of
-      // the pane width — see cotBarLayout() in core.js.
+      // Same rule as the Futures pane (chart.js), through the same helper: every bar on its
+      // report's collection date on the shared time axis — see cotBarLayout() in core.js.
       const cotLayout = cotBarLayout(hedgeRows.map(d => xForDate(d.date)), plotW);
       const barW = Math.max(1, Math.min(14, cotLayout.step * 0.55));
       let cbars = '';

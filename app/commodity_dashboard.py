@@ -598,10 +598,11 @@ def _gather_all(count, on_first_pass, run_now):
     that board. It would cost a whole board write (~7 s on the main thread while every worker
     waits) to put the same numbers on screen a second time."""
     fetch_yfinance.load_dead_memo()
-    print("   Data sources: yfinance (OHLCV/prices/charts/contracts) · CFTC (weekly OI + COT)")
+    print("   Data sources: yfinance (OHLCV/prices/charts/contracts) · CFTC (OI + COT, twice weekly)")
 
-    # CFTC publishes COT weekly at 15:30 ET (holiday delays possible). Only fetch
-    # after the release window and only if the stored Tuesday report date is old.
+    # CFTC publishes COT on Wednesday and Friday at 15:30 ET since 2026-12-16 (holiday
+    # delays possible). Only fetch after a release window, and only if the stored
+    # positions date is older than the one that release carries (fetch_cftc.py).
     cot_status = _cot_refresh_status()
     if cot_status["should_refresh"]:
         rel = cot_status.get("release_date")

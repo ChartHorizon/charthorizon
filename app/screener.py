@@ -905,17 +905,21 @@ def build_screener_summary(by_cat, seasonal_curves=None):
                 "change_pct": front.get("change_pct"),
                 "seasonal": _screener_seasonal_signal(seasonal_history, curves=curves, seq=seq),
                 "cot_hedge": _screener_cot_hedge_signal(mk.get("cot_series") or []),
-                # The same verdict one COT release earlier. The window is anchored on the
-                # series' LAST point (see _screener_cot_hedge_signal), so dropping that
-                # point is exactly "as of the previous report" — not an approximation.
+                # The same verdict one CFTC report earlier. The window is anchored on the
+                # series' LAST point (see _screener_cot_hedge_signal), so dropping that point
+                # is exactly "as of the previous report" — not an approximation.
+                # One REPORT back, not one week: since the CFTC went semiweekly on 2026-12-16
+                # (Monday positions out Wednesday, Wednesday positions out Friday) the Hedgers'
+                # Ledger follows every release, so the previous report is the one the previous
+                # issue read. For one issue (2026-12-19, still weekly) this compared against
+                # the report a week back instead; the Ledger went twice weekly the same day.
                 # It is emitted here, next to the reading it is compared against, because
-                # the consumer is the weekly Hedgers' Ledger, which reports the programs
-                # that TURNED. Deriving it over there would put a second copy of this
-                # definition in the content repo, which is the one thing the split between
-                # screener.py and blog/hedgeboard.py exists to prevent. None for a market
-                # with fewer than two COT points — no previous reading, not a turn.
-                "cot_hedge_prev": _screener_cot_hedge_signal(
-                    (mk.get("cot_series") or [])[:-1]),
+                # the consumer is the Hedgers' Ledger, which reports the programs that
+                # TURNED. Deriving it over there would put a second copy of this definition
+                # in the content repo, which is the one thing the split between screener.py
+                # and blog/hedgeboard.py exists to prevent. None for a market with a single
+                # COT point — no previous reading, not a turn.
+                "cot_hedge_prev": _screener_cot_hedge_signal((mk.get("cot_series") or [])[:-1]),
                 # Which COT cohort the two readings above are ABOUT. Not a signal, and the
                 # only non-signal field here, but the tracked book is not always the
                 # commercial one — the financial futures carry Leveraged Funds / Managed

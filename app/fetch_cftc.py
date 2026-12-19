@@ -1,4 +1,4 @@
-"""CFTC Public API: weekly COT + Open Interest fetch and release-window logic.
+"""CFTC Public API: COT + Open Interest fetch (twice weekly since 2026-12-16) and release-window logic.
 
 Split out of commodity_dashboard.py — see CLAUDE.md "Architecture".
 """
@@ -81,9 +81,17 @@ CFTC_PUBLIC_DOMAIN = "https://publicreporting.cftc.gov/resource"
 CFTC_ROW_LIMIT = 50000
 CFTC_COT_RELEASE_TIME_ET = time(15, 45)  # CFTC release is 15:30 ET; 15 min buffer avoids edge/cache timing.
 CFTC_ET_TZ = ZoneInfo("America/New_York") if ZoneInfo else None
+# The CFTC went SEMIWEEKLY with the release of 2026-12-16 (press release 9336-26): Monday
+# positions come out on Wednesday, Wednesday positions on Friday, both at 15:30 ET. Before it
+# there was one report a week, Tuesday positions out on Friday (later in a holiday week).
+CFTC_SEMIWEEKLY_FROM = date(2026, 12, 16)
+
 CFTC_KNOWN_RELEASE_DATES = {
-    # Official CFTC COT release dates for 2026. Most reports are Friday 15:30 ET;
-    # starred holiday delays are published on the listed non-Friday date.
+    # Official CFTC COT release dates, from the CFTC's "Release Schedule" page. Until
+    # 2026-12-11 most reports are Friday 15:30 ET; from 2026-12-16 Wednesday AND Friday.
+    # Starred holiday delays are published on the listed date (2027: four Mondays and Jan 4,
+    # each a Friday release pushed to the Monday after). Add the next year when the CFTC
+    # publishes it; until then _cot_release_dates_for_year falls back to Wed + Fri.
     2026: {
         date(2026, 1, 5), date(2026, 1, 9), date(2026, 1, 16), date(2026, 1, 23), date(2026, 1, 30),
         date(2026, 2, 6), date(2026, 2, 13), date(2026, 2, 20), date(2026, 2, 27),
@@ -96,9 +104,37 @@ CFTC_KNOWN_RELEASE_DATES = {
         date(2026, 9, 4), date(2026, 9, 11), date(2026, 9, 18), date(2026, 9, 25),
         date(2026, 10, 2), date(2026, 10, 9), date(2026, 10, 16), date(2026, 10, 23), date(2026, 10, 30),
         date(2026, 11, 6), date(2026, 11, 16), date(2026, 11, 20), date(2026, 11, 30),
-        date(2026, 12, 4), date(2026, 12, 11), date(2026, 12, 18), date(2026, 12, 28),
+        # December as re-published for the semiweekly schedule: Fri 4, Fri 11, then
+        # Wed 16, Fri 18, Wed 23, Wed 30 (no release on Christmas Day; the Wednesday positions
+        # of 30 Dec come out on Mon 4 Jan 2027).
+        date(2026, 12, 4), date(2026, 12, 11), date(2026, 12, 16), date(2026, 12, 18),
+        date(2026, 12, 23), date(2026, 12, 30),
+    },
+    2027: {
+        date(2027, m, d)
+        for m, days in (
+            (1, (4, 6, 8, 13, 15, 20, 22, 27, 29)),
+            (2, (3, 5, 10, 12, 17, 19, 24, 26)),
+            (3, (3, 5, 10, 12, 17, 19, 24, 26, 31)),
+            (4, (2, 7, 9, 14, 16, 21, 23, 28, 30)),
+            (5, (5, 7, 12, 14, 19, 21, 26, 28)),
+            (6, (2, 4, 9, 11, 16, 21, 23, 25, 30)),
+            (7, (2, 7, 9, 14, 16, 21, 23, 28, 30)),
+            (8, (4, 6, 11, 13, 18, 20, 25, 27)),
+            (9, (1, 3, 8, 10, 15, 17, 22, 24, 29)),
+            (10, (1, 6, 8, 13, 15, 20, 22, 27, 29)),
+            (11, (3, 5, 10, 15, 17, 19, 24, 29)),
+            (12, (1, 3, 8, 10, 15, 17, 22, 27, 29)),
+        )
+        for d in days
     },
 }
+
+# How much COT history a market keeps: five years. It was "the last 260 reports", which was five
+# years only while the CFTC published once a week; at two a week it would have shrunk to two and a
+# half, under the three-year window the extremes are ranked in. 259 weeks back from the newest
+# report keeps exactly the 260 weekly reports it kept before.
+CFTC_HISTORY_DAYS = 259 * 7
 
 CFTC_DATASETS = [
     {
@@ -192,7 +228,10 @@ def _finish_cot_result(result, source_name):
             deduped[row["date"]] = row
         result[code] = list(deduped.values())
         result[code].sort(key=lambda r: r["date"])
-        result[code] = result[code][-260:]  # ca. 5 Jahre Wochenhistorie
+        if result[code]:
+            cutoff = (date.fromisoformat(result[code][-1]["date"])
+                      - timedelta(days=CFTC_HISTORY_DAYS)).isoformat()
+            result[code] = [r for r in result[code] if r["date"] >= cutoff]
     print(f"   ✓ CFTC COT ({source_name}): {len(result)} markets loaded")
     return result
 
@@ -396,24 +435,42 @@ def _cot_now_et():
 def _cot_release_dates_for_year(year):
     """Known CFTC COT publication dates for a year.
 
-    CFTC publishes a tentative calendar with holiday delays. If a future year is
-    not embedded yet, fall back to normal Fridays so the updater keeps working.
+    CFTC publishes a tentative calendar with holiday delays. If a year is not
+    embedded yet, fall back to the regular pattern so the updater keeps working:
+    Fridays, plus Wednesdays from the semiweekly start on.
     """
     known = CFTC_KNOWN_RELEASE_DATES.get(year)
     if known:
         return set(known)
     d = date(year, 1, 1)
-    d += timedelta(days=(4 - d.weekday()) % 7)  # first Friday
     out = set()
     while d.year == year:
-        out.add(d)
-        d += timedelta(days=7)
+        if d.weekday() == 4 or (d.weekday() == 2 and d >= CFTC_SEMIWEEKLY_FROM):
+            out.add(d)
+        d += timedelta(days=1)
     return out
 
 
 def _cot_report_date_for_release(release_date):
-    """CFTC report rows are dated by the position date, usually Tuesday."""
-    return release_date - timedelta(days=(release_date.weekday() - 1) % 7)
+    """The positions date a release carries, at the EARLIEST it can be.
+
+    Weekly schedule (releases before 2026-12-16): the Tuesday of that week, also when a
+    holiday pushed the release to the Monday after.
+    Semiweekly: the latest Monday or Wednesday at least two days before the release, so
+    Wednesday -> Monday, Friday -> Wednesday, and a holiday-delayed Monday release -> the
+    Wednesday before it.
+
+    Only the refresh gate uses this, and only as a threshold: it fetches while the stored data
+    is OLDER than this date. A report the CFTC dates later than predicted (say a Tuesday after
+    a Monday holiday) therefore still counts as current. Which date a report really carries is
+    read from the data, never from here.
+    """
+    if release_date < CFTC_SEMIWEEKLY_FROM:
+        return release_date - timedelta(days=(release_date.weekday() - 1) % 7)
+    d = release_date - timedelta(days=2)
+    while d.weekday() not in (0, 2):
+        d -= timedelta(days=1)
+    return d
 
 
 def _released_cot_reports(now_et=None):
@@ -450,12 +507,13 @@ def _next_cot_release(now_et=None):
 
 
 def _cot_refresh_status(data_dir="ff_data"):
-    """COT changes once per week, after the CFTC release window.
+    """COT changes with each CFTC release: twice a week since 2026-12-16.
 
-    The stored rows are Tuesday-dated report data; the release calendar is
-    Friday 15:30 ET with occasional holiday delays. The updater therefore
-    compares stored Tuesday report dates with the latest release that is already
-    available in ET, instead of treating every refresh day as a new COT day.
+    The stored rows are dated by their positions date (Tuesday under the weekly
+    schedule; Monday and Wednesday since); the release calendar is Wednesday and
+    Friday 15:30 ET with occasional holiday delays. The updater therefore compares
+    the newest stored positions date with the earliest positions date the latest
+    release in ET can carry, instead of treating every refresh day as a new COT day.
     """
     stored = _stored_cot_latest_date(data_dir)
     now_et = _cot_now_et()
@@ -500,7 +558,7 @@ def _cot_refresh_status(data_dir="ff_data"):
         "release_date": release_date,
         "report_date": report_date,
         "next_release": next_release,
-        "reason": "new weekly CFTC report released" if stored_d < report_date else "stored CFTC COT is current",
+        "reason": "new CFTC report released" if stored_d < report_date else "stored CFTC COT is current",
     }
 
 

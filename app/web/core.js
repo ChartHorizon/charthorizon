@@ -82,7 +82,7 @@ const CHART_THEME = {
   volumeBull:'#0ea679',
   volumeBear:'#e53e3e',
   oi:'#52657f',
-  oiCftc:'#52657f',       // CFTC weekly history (baseline)
+  oiCftc:'#52657f',       // CFTC report history (baseline)
   oiCme:'#0ea679',        // (unused, kept for theme stability)
   oiYf:'#e8853a',         // yfinance fallback (estimated / lower quality)
   oiSeasonal:'#b45309',   // OI seasonal-tendency overlay (dashed, opt-in; never a card)
@@ -173,33 +173,30 @@ function candleLinePath(pts) {
 }
 
 // ── COT bar layout: ONE definition, used by every surface that draws the COT pane ──
-// Weekly CFTC reports do not land on a regular candle grid. A normal week is 5 trading
-// days, a holiday week 4, a delayed release 6 — so bars placed straight on xForDate sit
-// at 4/5/6-slot centres and the whitespace between them varies by a factor of ~2.6. Under
-// an otherwise even chart that reads as a ragged comb, which is what it is.
+// Every bar stands on its report's collection date — the CFTC's "as of" day, the same
+// `date` the OI pane puts its point on — so a bar and the OI point of the same report are
+// always one above the other (operator requirement, 2026-12-19).
 //
-// The fix regularises the middle while keeping the ENDS honest: first and last bar keep
-// their true x, everything between is spread evenly across that span. The pane therefore
-// still starts and ends exactly under the OI point of the same date — which is the whole
-// reason the bars were put back on the time axis in the first place. Do NOT "simplify"
-// this into an even division of the pane width: that is the old bug, where a COT series
-// that ends a week behind price (and only starts 2021-06-08) was stretched to fill the
-// pane and the first bar landed ~485px from its own date on a 20y chart.
+// Until then the interior bars were spread evenly between the first and the last (2026-09-01:
+// weekly reports land 4, 5 or 6 candles apart, and the uneven gaps read as a ragged comb).
+// Since 2026-12-16 the CFTC reports positions twice a week, Monday and Wednesday, so the
+// gaps alternate 2 and 3 trading days by design, and evening them out moved bars off their
+// dates by days: corn's report of Mon 2026-12-14 stood ~2.7 sessions early at 6M, its
+// 2026-12-08 one 3.5. The gaps are the schedule now, not noise to smooth away. Do NOT
+// return to an even division either — of the span or of the pane width (the older bug,
+// where a series that starts 2021-06-08 was stretched across a 20y pane).
 //
-// The drift this costs an interior bar is bounded by the irregularity it removes: measured
-// on lean hogs, at most ~8px at 6M and 12M, under 2px at 5Y and 20Y — 1 to 3 candle slots.
-//
-// `xs` = true x per report, ascending. Returns the positions to draw at plus the constant
-// centre-to-centre step, which is what the bar width is derived from (so the gap between
-// two bars is now the same everywhere by construction).
+// `xs` = true x per report, ascending. Returns them unchanged plus the smallest gap between
+// two neighbouring reports, which the bar width is derived from, so a Monday and a Wednesday
+// bar never overlap. Reports that snap to the same candle (a range too coarse to separate
+// them) have no gap to measure; then the caller's fallback step stands.
 function cotBarLayout(xs, fallbackStep) {
-  const n = xs.length;
-  if (n < 2) return { xs: xs.slice(), step: fallbackStep };
-  const step = (xs[n - 1] - xs[0]) / (n - 1);
-  // Every report snapped to the same candle (a range too coarse to separate them): there
-  // is no spacing to even out, so leave the positions alone.
-  if (!(step > 0)) return { xs: xs.slice(), step: fallbackStep };
-  return { xs: xs.map((_, i) => xs[0] + step * i), step };
+  let step = Infinity;
+  for (let i = 1; i < xs.length; i++) {
+    const gap = xs[i] - xs[i - 1];
+    if (gap > 0 && gap < step) step = gap;
+  }
+  return { xs: xs.slice(), step: Number.isFinite(step) ? step : fallbackStep };
 }
 
 // ── COT Hedging Program: ONE definition, shared by every surface that draws or reads it ──
@@ -219,7 +216,7 @@ function cotBarLayout(xs, fallbackStep) {
 // refreshed for a while is then read like a fresh one, the way the generator reads it.
 const COT_HEDGE_WINDOW_DAYS = 182;   // 6 months: the window the screener's COT Hedging column reports
 
-// The net of one weekly report: `cot_net` where the fetch recorded one, the commercial book
+// The net of one CFTC report: `cot_net` where the fetch recorded one, the commercial book
 // otherwise. Which cohort that is varies per market (`cot_label`) — see screener.py.
 function cotNetOf(row) {
   return (row && row.cot_net !== undefined && row.cot_net !== null) ? row.cot_net : (row && row.comm_net);

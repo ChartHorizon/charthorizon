@@ -265,7 +265,7 @@ function computeIndicator(ind, bars) {
 
 // ══ Open-Interest seasonal tendency (OI-pane overlay, opt-in per tab) ══
 //
-// Not a bar indicator — it reads the market's CFTC weekly Open Interest, the very series the OI
+// Not a bar indicator — it reads the market's CFTC Open Interest, the very series the OI
 // pane draws, and answers "where does OI usually stand at this point of the year". ONE line, the
 // 5-year average (operator decision 2026-09-18) — not the Seasonals tab's 5/10/15/Max fan.
 //
@@ -295,14 +295,14 @@ function computeIndicator(ind, bars) {
 // The partial current year is excluded — it is the line the overlay is drawn against, and
 // averaging it into its own benchmark flattens exactly the deviation the indicator is for.
 //
-// Depth is whatever the archive holds: fetch_cftc.py keeps the last 260 weekly reports, so there
-// are ~5 years on file and at most 4 of them complete. The curve reports `yearsUsed` and every
+// Depth is whatever the archive holds: fetch_cftc.py keeps five years of reports (weekly until
+// 2026-12-16, twice weekly since), so there are ~5 years on file and at most 4 of them complete. The curve reports `yearsUsed` and every
 // label names it, rather than printing "5Y" over four years.
 
-const OI_SEASONAL_MAX_GAP_DAYS = 21;    // two missed weekly reports; mirrors SEASONAL_MAX_GAP_DAYS
-const OI_SEASONAL_MIN_REPORTS = 40;     // of ~52 a year — a year missing three months is not a season
+const OI_SEASONAL_MAX_GAP_DAYS = 21;    // two missed weeks of reports; mirrors SEASONAL_MAX_GAP_DAYS
+const OI_SEASONAL_MIN_REPORTS = 40;     // of ~52 a year (~104 since the CFTC went twice weekly; the gap rule above is what catches a missing quarter there)
 const OI_SEASONAL_YEARS = 5;            // the one drawn window (yearsUsed says what was really there)
-const OI_SEASONAL_LEVEL_REPORTS = 52;   // the trailing year the curve is scaled onto
+const OI_SEASONAL_LEVEL_DAYS = 364;     // the trailing year the curve is scaled onto (by date: 52 reports is half a year at two a week)
 const OI_SEASONAL_TREND_HALF_DAYS = 182;  // half of the centered window the seasonal ratio is taken against
 
 // Normalise, sort and drop what cannot carry a ratio. Shared by the builder and the level.
@@ -320,7 +320,7 @@ function _oiSeasonalRows(oiRows) {
 function _oiSeasonalTrend(rows) {
   const t = rows.map(r => Date.parse(r.date));
   const half = OI_SEASONAL_TREND_HALF_DAYS * 86400000;
-  const slack = 7 * 86400000;              // the reports are weekly; do not demand one to the day
+  const slack = 7 * 86400000;              // reports come weekly (twice since 2026-12-16); do not demand one to the day
   const first = t[0], last = t[t.length - 1];
   return rows.map((r, i) => {
     if (t[i] - half < first - slack || t[i] + half > last + slack) return null;
@@ -413,7 +413,9 @@ function buildOiSeasonalCurve(oiRows, yearsRequested) {
 // "since January" at 12M.
 function oiSeasonalLevel(oiRows, curve) {
   if (!curve) return null;
-  const rows = _oiSeasonalRows(oiRows).slice(-OI_SEASONAL_LEVEL_REPORTS);
+  const all = _oiSeasonalRows(oiRows);
+  const since = all.length ? Date.parse(all[all.length - 1].date) - OI_SEASONAL_LEVEL_DAYS * 86400000 : 0;
+  const rows = all.filter(r => Date.parse(r.date) > since);
   let sumActual = 0, sumFactor = 0, n = 0;
   rows.forEach(r => {
     const idx = dayOfYearNoLeap(r.date);

@@ -97,7 +97,7 @@ function renderBigChartTfBar() {
 }
 
 // Volume / OI / COT / COT Hedging 6M / COT Hedging 1Y / Spread indicator toggles (Charts tab). OI and
-// COT are CFTC weekly data, so those two are disabled (greyed) outside Daily/Weekly. The two COT
+// COT are CFTC report data (twice a week), so those two are disabled (greyed) outside Daily/Weekly. The two COT
 // Hedge toggles re-scale the COT pane to a trailing hedging window — one per window length. The
 // active window IS the current range, so no extra state: each toggle just shows COT and sets its
 // timeframe (6M/12M), which makes them mutually exclusive and always clickable. Leaving 6M/12M
@@ -112,13 +112,13 @@ function renderBigChartIndicatorBar() {
     `<label class="cot-filter-box${disabled ? ' disabled' : ''}" title="${title}">`
     + `<input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleBigChartIndicator('${key}', this.checked)">`
     + `<span>${label}</span></label>`;
-  const cftcTitle = oiCotAvail ? null : 'Needs the Daily or Weekly timeframe (CFTC data is weekly)';
+  const cftcTitle = oiCotAvail ? null : 'Needs the Daily or Weekly timeframe (CFTC reports come twice a week)';
   bar.innerHTML =
     box('showVolume', 'Volume', bigChartState.showVolume, 'Show or hide the volume pane') +
     box('showOi', 'OI', bigChartState.showOi && oiCotAvail,
-        cftcTitle || 'Show or hide the Open Interest pane (CFTC weekly)', !oiCotAvail) +
+        cftcTitle || 'Show or hide the Open Interest pane (CFTC reports)', !oiCotAvail) +
     box('showCot', 'COT', bigChartState.showCot && oiCotAvail,
-        cftcTitle || 'Show or hide the COT net-position pane (CFTC weekly)', !oiCotAvail) +
+        cftcTitle || 'Show or hide the COT net-position pane (CFTC reports)', !oiCotAvail) +
     box('showOiSeasonal', 'OI Seasonal', bigChartState.showOiSeasonal && oiCotAvail,
         cftcTitle || OI_SEASONAL_TOGGLE_TITLE, !oiCotAvail) +
     box('hedge6m', 'COT Hedging 6M', bigChartState.cotHedging && bigChartState.range === '6m',

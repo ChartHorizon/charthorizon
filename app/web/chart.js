@@ -745,7 +745,7 @@ let chartState = {
 
 // Pane geometry below the price pane. Shared by loadChart and the maximized Charts tab
 // (bigchart.js), which subtracts the reserved pane height from its viewport-filling price
-// pane so price + panes still fit the window. OI/COT are CFTC-weekly data, so they only
+// pane so price + panes still fit the window. OI/COT are CFTC report data (weekly, twice weekly since 2026-12-16), so they only
 // render in daily/weekly views — see paneShowsOiCot() and the showOi/showCot gates in loadChart.
 const PANE_H = { volume: 62, oi: 68, cot: 84, spread: 64 };
 const PANE_GAP = 22;
@@ -761,7 +761,7 @@ function taPaneCount(state) {
     i && i.visible !== false && INDICATOR_DEFS[i.type] && INDICATOR_DEFS[i.type].kind === 'pane').length;
 }
 
-// Whether the current interval shows the CFTC OI + COT panes (weekly data → daily/weekly only).
+// Whether the current interval shows the CFTC OI + COT panes (report data → daily/weekly only).
 function paneShowsOiCot(interval) {
   return interval === 'daily' || interval === 'weekly';
 }
@@ -878,34 +878,48 @@ function _renderTaPane(ind, data, geo) {
 const RANGE_DAYS = { '6m': 182, '12m': 365, '5y': 1825, '20y': 7305, 'max': 100000 };
 const CONTRACT_HISTORY_PERIOD = '5y';
 
-// ISO-ish week bucket key (year + week number). Shared by aggregateWeekly and the live
-// overlay so a live tick merges into the EXACT same week bucket the settled bars built.
+// Calendar bucket keys for the aggregated timeframes. Shared by the aggregation, the live
+// overlay (a live tick merges into the EXACT bucket the settled bars built) and loadChart's
+// barIndexForDate (a dated row — a COT report, a volume day — lands in the candle of its own
+// week, month or quarter).
+//
+// Every date here is a 'YYYY-MM-DD' calendar day, which `new Date()` reads as UTC midnight, so
+// the keys read it back with the UTC getters — as smtToWeekly, the dividers and fmtAxisDate do.
+// The local getters named the previous day everywhere west of Greenwich, and in New York the
+// 1st of every month fell into the previous month's candle (fixed 2026-12-19).
+//
+// A week is keyed by its Monday, not by a week number within the year: numbering per year cut
+// the week across New Year in two, and Fri 2026-01-02 stood alone in a one-day "week" candle.
 function weekKeyOf(date) {
   const d = new Date(date);
-  const onejan = new Date(d.getFullYear(), 0, 1);
-  const week = Math.ceil((((d - onejan) / 86400000) + onejan.getDay() + 1) / 7);
-  return d.getFullYear() + '-W' + week;
+  if (isNaN(d)) return 'W?' + date;
+  d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7);   // back to Monday
+  return 'W' + d.toISOString().slice(0, 10);
 }
-
-// Calendar-month / calendar-quarter bucket keys (siblings of weekKeyOf). Used by the
-// maximized "Charts" tab's 1M / 3M timeframes — both derived from the same daily bars.
 function monthKeyOf(date) {
   const d = new Date(date);
-  return d.getFullYear() + '-M' + (d.getMonth() + 1);
+  return d.getUTCFullYear() + '-M' + (d.getUTCMonth() + 1);
 }
 function quarterKeyOf(date) {
   const d = new Date(date);
-  return d.getFullYear() + '-Q' + (Math.floor(d.getMonth() / 3) + 1);
+  return d.getUTCFullYear() + '-Q' + (Math.floor(d.getUTCMonth() / 3) + 1);
+}
+// The key function of an interval, or null on the daily timeframe (no buckets).
+function intervalKeyFn(interval) {
+  return { weekly: weekKeyOf, monthly: monthKeyOf, quarterly: quarterKeyOf }[interval] || null;
 }
 
 // Aggregate daily bars into buckets keyed by keyFn (open=first, high/low=extremes,
-// close=last, date=last day in bucket, volume=sum). Bars must arrive in chronological order.
+// close=last, date=last day in bucket, start=first day in bucket, volume=sum). Bars must
+// arrive in chronological order. `start` is the first day the RANGE let in, which for the
+// oldest bucket is not the first day of its week or month: rows dated before it belong to
+// no drawn candle (loadChart's visible range starts there).
 function aggregateByKey(bars, keyFn) {
   if (!bars.length) return [];
   const buckets = {};
   for (const b of bars) {
     const key = keyFn(b.date);
-    if (!buckets[key]) buckets[key] = { date: b.date, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0 };
+    if (!buckets[key]) buckets[key] = { date: b.date, start: b.date, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0 };
     else {
       const w = buckets[key];
       w.high = Math.max(w.high, b.high);
@@ -1185,6 +1199,9 @@ function spreadSideColor(v) {
 // across a gap of more than 7 days, so missing days aren't bridged, and at a change of contract
 // pair — connecting two pairs would draw the step between two different horizons as a move in
 // the spread. The pane passes one pair only (currentPairSpread); the pair break is the guard.
+// On an aggregated timeframe the points are one per candle and carry its index (`bar`): a gap
+// there is a candle without a value, never a date rule — weekly points are 7 days apart and 8
+// after a holiday Friday, and 7 days would break a monthly line between every two candles.
 function spreadPanePaths(points, zeroY) {
   const d = { premium: '', discount: '' };
   const xy = (x, y) => x.toFixed(1) + ',' + y.toFixed(1) + ' ';
@@ -1192,7 +1209,10 @@ function spreadPanePaths(points, zeroY) {
   points.forEach((p, i) => {
     const prev = points[i - 1];
     const s = p.value > 0 ? 'premium' : 'discount';
-    const brk = !prev || (new Date(p.date) - new Date(prev.date)) > 7 * 864e5 || p.pair !== prev.pair;
+    const gap = prev && (p.bar !== undefined && prev.bar !== undefined
+      ? p.bar - prev.bar > 1
+      : (new Date(p.date) - new Date(prev.date)) > 7 * 864e5);
+    const brk = !prev || gap || p.pair !== prev.pair;
     if (brk) {
       d[s] += 'M' + xy(p.x, p.y);
     } else if (s !== side) {
@@ -1843,7 +1863,32 @@ function loadChart(cfg, opts = {}) {
     }
     return best;
   };
-  const xForDate = date => barXs[nearestBarIndexByTime(new Date(date).getTime())];
+  // The candle a dated row belongs to. Daily: the nearest bar (a trading day is its own bar).
+  // Weekly / monthly / quarterly: the bar of the row's own bucket, through the key the
+  // aggregation used. Never the nearest there: an aggregated bar carries the date of its LAST
+  // day, so a Monday sits 3 days after the previous Friday and 4 before its own, and every
+  // Monday row — since 2026-12-16 every Monday COT report and its OI point — was drawn on the
+  // previous week; on monthly candles the first half of each month's volume went to the month
+  // before. A row whose bucket has no bar (outside the range) falls back to the nearest one.
+  const bucketKeyOf = intervalKeyFn(chartState.interval);
+  const barIndexByBucket = bucketKeyOf ? new Map(bars.map((b, i) => [bucketKeyOf(b.date), i])) : null;
+  const barIndexForDate = date => {
+    if (barIndexByBucket) {
+      const i = barIndexByBucket.get(bucketKeyOf(date));
+      if (i !== undefined) return i;
+    }
+    return nearestBarIndexByTime(new Date(date).getTime());
+  };
+  const xForDate = date => barXs[barIndexForDate(date)];
+  // One report per candle, the latest: two CFTC reports share a weekly candle since
+  // 2026-12-16 (Monday and Wednesday positions), and the candle shows the week's last as its
+  // close is the week's last settle. On the daily timeframe every report has a day of its own,
+  // so nothing is dropped there. `rows` ascending; the result stays ascending.
+  const lastRowPerBar = rows => {
+    const byBar = new Map();
+    rows.forEach(r => byBar.set(barIndexForDate(r.date), r));
+    return Array.from(byBar.values());
+  };
 
   // ── Technical indicators (Charts tab only). Compute now so price-pane overlays can widen the
   // autoscale below, and oscillator panes can reserve stack height. The Futures tab / card-mode
@@ -2004,8 +2049,10 @@ function loadChart(cfg, opts = {}) {
       roundLevels += `<text x="${W-4}" y="${(+y+3).toFixed(1)}" font-size="10" text-anchor="end" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${lv.toFixed(dec)}</text>`;
   }
 
-  // ── OI and COT panes in daily and weekly views (CFTC data is weekly) ──
-  const firstDate = new Date(bars[0].date), lastDate = new Date(bars[n-1].date);
+  // ── OI and COT panes in daily and weekly views (CFTC report data) ──
+  // An aggregated first bar is dated on its last day; its candle starts where the range let
+  // it in (`start`, aggregateByKey), so the rows of that first week or month are in range too.
+  const firstDate = new Date(bars[0].start || bars[0].date), lastDate = new Date(bars[n-1].date);
   const inVisibleRange = d => {
     const dt = new Date(d.date);
     return dt >= firstDate && dt <= lastDate;
@@ -2013,7 +2060,7 @@ function loadChart(cfg, opts = {}) {
 
   const showVolume = showPanes && chartState.showVolume;
   const showSpread = showPanes && chartState.showSpread;
-  // CFTC OI + COT are weekly data — only meaningful in daily/weekly views. In monthly/quarterly
+  // CFTC OI + COT are report data (weekly, twice weekly since 2026-12-16) — only meaningful in daily/weekly views. In monthly/quarterly
   // (the Charts tab's higher timeframes) they're hidden and reserve no height. The Charts tab can
   // toggle OI and COT off independently (chartState.showOi/showCot === false); the Futures tab has
   // no such flags (undefined !== false) so its OI/COT stay always-on.
@@ -2064,7 +2111,7 @@ function loadChart(cfg, opts = {}) {
     return cotHedgeWindow(series, RANGE_DAYS[range] || 365);
   }
   const hedgeCot = cotHedgingActive ? trailingCotWindow(cot, chartState.range) : [];
-  const cotBars = (cotHedgingActive ? hedgeCot : visCot).filter(inVisibleRange);
+  const cotBars = lastRowPerBar((cotHedgingActive ? hedgeCot : visCot).filter(inVisibleRange));
   let crosshairVolumePoints = [], crosshairOiPoints = [], crosshairCotPoints = [], crosshairSpreadPoints = [];
 
   // volumeTop/oiTop/cotTop/spreadTop are precomputed above via the running stack-cursor.
@@ -2114,7 +2161,7 @@ function loadChart(cfg, opts = {}) {
     if (volumeRows.length) {
       const volumeByBarIndex = new Map();
       volumeRows.forEach(row => {
-        const idx = nearestBarIndexByTime(new Date(row.date).getTime());
+        const idx = barIndexForDate(row.date);
         if (idx < 0 || idx >= bars.length) return;
         const prev = volumeByBarIndex.get(idx);
         if (prev) {
@@ -2162,10 +2209,10 @@ function loadChart(cfg, opts = {}) {
   const dailyOi = normalizeOiSeries(cfg.daily_oi_series || []);
   const visDailyOi = dailyOi.filter(inVisibleRange);
   const useDailyOi = chartState.interval === 'daily' && visDailyOi.length > 0;
-  const oiPoints = useDailyOi ? visDailyOi : visCot.filter(d => d.oi != null);
+  const oiPoints = lastRowPerBar(useDailyOi ? visDailyOi : visCot.filter(d => d.oi != null));
   const latestOiPoint = oiPoints.length ? oiPoints[oiPoints.length - 1] : null;
   const latestOiDate = latestOiPoint?.date || latestCotDate;
-  const oiHeading = 'CFTC WEEKLY TOTAL';
+  const oiHeading = 'CFTC TOTAL';
 
   // Seasonal-tendency overlay (opt-in). Built from the FULL OI history — the curve needs whole
   // years, not the visible slice — and projected onto the drawn points, so it lands on the pane's
@@ -2186,7 +2233,7 @@ function loadChart(cfg, opts = {}) {
   }
   const oiSeasonalYears = oiSeasonalPoints.length ? `${oiSeasonalCurve.yearsUsed}Y` : null;   // 4Y while the archive is short of five
 
-  const oiLegend = `Open Interest: CFTC weekly total${latestOiDate ? ' · report date ' + latestOiDate : ''}`
+  const oiLegend = `Open Interest: CFTC total${latestOiDate ? ' · report date ' + latestOiDate : ''}`
     + (oiSeasonalPoints.length
         ? ` · Seasonal: average of ${oiSeasonalCurve.yearsUsed} complete years (${oiSeasonalCurve.startYear}-${oiSeasonalCurve.endYear}), at this market's current annual OI level`
         : (showOiSeasonal ? ' · Seasonal: not enough complete years on file' : ''));
@@ -2214,7 +2261,7 @@ function loadChart(cfg, opts = {}) {
       oiPath += (i===0?'M':'L') + point.x.toFixed(1) + ',' + point.y.toFixed(1) + ' ';
       const src = d.source || (useDailyOi ? 'daily' : 'cftc_cot');
       const cx = point.x.toFixed(1), cy = point.y.toFixed(1);
-      // CFTC weekly history: muted baseline dot
+      // CFTC report history: muted baseline dot
       oiDots += `<circle cx="${cx}" cy="${cy}" r="${useDailyOi ? 2.3 : 1.8}" fill="${CHART_THEME.oiCftc}" opacity="${useDailyOi ? 0.6 : 0.42}"/>`;
     });
     // Which sources appear in view (used by the legend next to the OI heading).
@@ -2265,12 +2312,10 @@ function loadChart(cfg, opts = {}) {
     const cotSpan = (cotHi - cotLo) || 1;
     const cotY = v => cotTop + (1 - (v - cotLo) / cotSpan) * cotH;
     const cotMid = cotHedgingActive ? cotY(cotThreshold) : cotY(0);
-    // Bars stay anchored to the SHARED time axis (xForDate) — like the OI line above and the
-    // spread pane below — but their spacing is evened out by cotBarLayout() in core.js: the
-    // first and last report keep their true x, the ones between are spread evenly across that
-    // span. Weekly reports otherwise land 4, 5 or 6 candles apart (holiday weeks, delayed
-    // releases), which left gaps varying by ~2.6x. See core.js for why this must NOT become an
-    // even division of the pane width.
+    // Every bar stands on its report's collection date on the SHARED time axis (xForDate),
+    // exactly under the OI point of the same report; cotBarLayout() in core.js only sizes
+    // the bars to the closest pair (Monday and Wednesday since 2026-12-16). See core.js for
+    // why the positions are neither evened out nor spread across the pane width.
     const cotLayout = cotBarLayout(cotBars.map(d => xForDate(d.date)), plotW);
     const barW = Math.max(1, Math.min(14, cotLayout.step * 0.55));
     let bars2 = '';
@@ -2304,14 +2349,15 @@ function loadChart(cfg, opts = {}) {
   }
 
   // Calendar-spread pane (front minus next contract; negative = contango).
-  // Optional, off by default. Daily only — the spread is built from daily EoD
-  // contracts; in weekly view we still plot the underlying daily points.
+  // Optional, off by default. Built from daily EoD contracts; on an aggregated timeframe each
+  // candle carries the last day of its week or month (lastRowPerBar), like its close, and the
+  // line breaks only where a candle has no value at all (`bar`, see spreadPanePaths).
   if (showSpread) {
     // spreadTop precomputed via the stack-cursor (stacks below COT / OI / Volume / price as present).
     // Settled EoD only: the pane ends at the last closed bar. No live/forming point is
     // appended (the price line keeps its live candle; the spread deliberately does not).
     let spreadSeries = currentPairSpread(normalizeSpreadSeries(cfg.calendar_spread_series || []));
-    spreadSeries = spreadSeries.filter(inVisibleRange);
+    spreadSeries = lastRowPerBar(spreadSeries.filter(inVisibleRange));
     if (spreadSeries.length) {
       // Only the pair trading today, its scale, colour by side of zero and labels:
       // currentPairSpread / spreadPaneScale / spreadPaneSvg (next to normalizeSpreadSeries),
@@ -2319,6 +2365,7 @@ function loadChart(cfg, opts = {}) {
       const sp = spreadPaneScale(spreadSeries.map(d => d.spread), spreadTop, spreadH);
       crosshairSpreadPoints = spreadSeries.map(d => ({
         date: d.date, x: xForDate(d.date), y: sp.y(d.spread), value: d.spread,
+        bar: bucketKeyOf ? barIndexForDate(d.date) : undefined,
         color: spreadSideColor(d.spread),
         pair: `${d.front_contract || ''}-${d.next_contract || ''}`
       })).sort((a, b) => a.x - b.x);
@@ -2372,7 +2419,7 @@ function loadChart(cfg, opts = {}) {
   const oiLegendStartX = padL + oiHeadingWidth;
   const legendDefs = [];
   if (presentOiSources.has('cftc_cot') || !useDailyOi)
-    legendDefs.push({ mark: `<circle cx="0" cy="-3" r="2.3" fill="${CHART_THEME.oiCftc}" opacity="0.6"/>`, label: 'CFTC weekly' });
+    legendDefs.push({ mark: `<circle cx="0" cy="-3" r="2.3" fill="${CHART_THEME.oiCftc}" opacity="0.6"/>`, label: 'CFTC reports' });
   if (oiSeasonalYears)
     legendDefs.push({
       mark: `<line x1="-2" y1="-3" x2="12" y2="-3" stroke="${CHART_THEME.oiSeasonal}" stroke-width="1.5" stroke-dasharray="5,3"/>`,
