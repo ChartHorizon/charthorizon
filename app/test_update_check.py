@@ -7,8 +7,7 @@
 #     Windows user that a download exists which the page still shows as "Coming soon";
 #   - the request carries nothing: no query string, no version, no OS in the User-Agent.
 #     That is the condition under which "your data never leaves your machine" still holds;
-#   - automatic checking is OFF until the user switches it on (operator decision
-#     2026-11-08), off means no request on its own, and an unreadable settings file counts
+#   - automatic checking is OFF until the user switches it on, off means no request on its own, and an unreadable settings file counts
 #     as off too (the safe direction for a privacy switch);
 #   - "Check now" asks at once, whatever the switch and the daily rhythm say — and never
 #     turns automatic checking back on behind the user's back;

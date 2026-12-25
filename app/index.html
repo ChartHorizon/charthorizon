@@ -21,7 +21,7 @@
   document.documentElement.setAttribute('data-theme', dark?'dark':'light');
 }catch(e){document.documentElement.setAttribute('data-theme','light');}})();
 </script>
-<link rel="stylesheet" href="web/styles.css?v=75">
+<link rel="stylesheet" href="web/styles.css?v=76">
 </head>
 <body>
 <!-- First Tab stop: past the header and the 39-market sidebar into the open tab (skipToContent, core.js). -->
@@ -217,6 +217,7 @@
         <div class="seasonals-kicker">Seasonal Tendencies</div>
         <div class="seasonals-title" id="seasonalsTitle" role="heading" aria-level="1">Seasonals</div>
       </div>
+      <button class="screener-btn" id="seasonalsWeakBtn" type="button" aria-pressed="true" onclick="toggleWeakSeasons()" title="Show or hide the weak (hatched) seasons, here and in the Screener. They never count in the setup score">Weak seasons</button>
     </div>
     <div class="seasonals-card">
       <div class="seasonals-card-head">
@@ -247,7 +248,7 @@
       <div class="seasonals-card-head">
         <div class="seasonals-card-title" role="heading" aria-level="2">Upcoming seasonal windows</div>
         <div class="seasonals-card-side">
-          <div class="seasonals-card-meta" id="seasonalWindowsMeta">Every market · the windows the Seasonals signal reads</div>
+          <div class="seasonals-card-meta" id="seasonalWindowsMeta">Every market · the windows behind the Seasonals signal</div>
           <div class="ctrl-group" role="group" aria-label="Seasonal windows range">
             <button class="ctrl-btn" type="button" data-sw-range="28" onclick="setSeasonalWindowsRange(28)" title="Next 4 weeks">4W</button>
             <button class="ctrl-btn" type="button" data-sw-range="56" onclick="setSeasonalWindowsRange(56)" title="Next 8 weeks">8W</button>
@@ -553,8 +554,8 @@
 <script src="web/indicators.js?v=4"></script>
 <script src="web/chart.js?v=64"></script>
 <script src="web/futures.js?v=15"></script>
-<script src="web/seasonals.js?v=16"></script>
-<script src="web/screener.js?v=40"></script>
+<script src="web/seasonals.js?v=22"></script>
+<script src="web/screener.js?v=43"></script>
 <script src="web/forex.js?v=15"></script>
 <script src="web/smt.js?v=19"></script>
 <script src="web/tools.js?v=4"></script>

@@ -90,6 +90,7 @@ __all__ = [
     '_expiry_sort_value',
     '_history_row_looks_tradable',
     '_should_refresh_seasonal',
+    '_stored_seasonal',
     '_spread_pair',
     '_stabilised_front_chain',
     '_total_volume_rows_from_by_date',
@@ -635,8 +636,13 @@ def _clean_continuous_history(history):
 
 
 def fetch_seasonal_price_history(cfg, fallback_history=None):
-    """Loads the longest available yfinance history for seasonal tendency charts."""
+    """Loads the longest available yfinance history for seasonal tendency charts: the market's
+    spot series where it names one (`yf_seasonal`), else its continuous future. A spot market gets
+    the spot series or nothing: the caller's fallback is the future's price history, another and
+    much shorter series, which must not be stored under the spot's name."""
     symbol = cfg.get("yf_continuous")
+    if cfg.get("yf_seasonal"):
+        symbol, fallback_history = cfg["yf_seasonal"], None
     if not symbol:
         return fallback_history or []
     try:
@@ -646,6 +652,12 @@ def fetch_seasonal_price_history(cfg, fallback_history=None):
         # memoize on a decline. Fall back to whatever was already stored, same as a
         # too-short fresh fetch does below.
         raw = []
+    if cfg.get("yf_seasonal"):
+        # Taken as it comes: the 42 days the spike filter took out of the three spot series were all
+        # real (^RUT 1987-10-20, bitcoin 2021-05-20, ether 2022-11-09). It is built for a future's bad
+        # prints; a tenfold one still falls to the curves' own filter (_seasonal_distinct_curves). And
+        # no scrap of a series, which would replace the whole one stored.
+        return raw if len(raw) >= 260 else []
     history = _drop_spike_revert_outliers(raw)
     if len(history) >= max(260, len(fallback_history or [])):
         return history
@@ -655,8 +667,8 @@ def fetch_seasonal_price_history(cfg, fallback_history=None):
 _existing_seasonal_years = None
 
 
-def _cached_seasonal_last_year(key, data_dir="ff_data"):
-    """Most recent year present in the previously stored seasonal history for a market."""
+def _stored_seasonal(key, data_dir="ff_data"):
+    """(most recent year as a string, `seasonal_symbol`) of a market's stored seasonal history."""
     global _existing_seasonal_years
     if _existing_seasonal_years is None:
         _existing_seasonal_years = {}
@@ -683,18 +695,28 @@ def _cached_seasonal_last_year(key, data_dir="ff_data"):
                     continue
                 sh = (v.get("continuous_contract") or {}).get("seasonal_history") or []
                 if sh:
-                    _existing_seasonal_years[k] = str(sh[-1].get("date", ""))[:4]
-    yr = _existing_seasonal_years.get(key)
+                    _existing_seasonal_years[k] = (
+                        str(sh[-1].get("date", ""))[:4], v["continuous_contract"].get("seasonal_symbol"))
+    return _existing_seasonal_years.get(key) or (None, None)
+
+
+def _cached_seasonal_last_year(key, data_dir="ff_data"):
+    """Most recent year present in the previously stored seasonal history for a market."""
+    yr = _stored_seasonal(key, data_dir)[0]
     return int(yr) if yr and yr.isdigit() else None
 
 
-def _should_refresh_seasonal(key, data_dir="ff_data"):
+def _should_refresh_seasonal(key, data_dir="ff_data", symbol=None):
     """Seasonal tendency barely changes year to year, so the expensive
     full-history fetch only runs about once a year: when there is no cached
     seasonal yet, or on the first update of a new calendar year. Otherwise the
-    cached series is reused (handled in the merge-with-existing step)."""
+    cached series is reused (handled in the merge-with-existing step).
+
+    `symbol` is the market's `yf_seasonal`. A stored history that is not that series (a board
+    from before the market had one, or the future's history standing in for a failed fetch) is
+    due at once."""
     last_year = _cached_seasonal_last_year(key, data_dir)
-    if last_year is None:
+    if last_year is None or _stored_seasonal(key, data_dir)[1] != symbol:
         return True
     return last_year < date.today().year
 
@@ -939,7 +961,7 @@ def _trailing_same_pair_spread(rows):
     front/next.
 
     The day after a roll that is a single point, and it is meant to be: the series starts
-    over at every roll (operator decision 2026-09-12 — only the current front month's
+    over at every roll (since 2026-09-12: only the current front month's
     spread, no data on earlier pairs). Until then ONE preceding pair rode along while the
     new run was under 10 points, and drawn beside the new one, at an unrelated level behind
     the break, it read as a broken line (sugar, 2026-09-09: Oct/Mar at -0.99, Mar/May at

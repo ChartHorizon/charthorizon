@@ -43,13 +43,32 @@ from local_first_merge import _slug
 
 __all__ = [
     'SCORE_SIGNALS',
+    'SEASONAL_BRIEF_MIN_SHARE',
+    'SEASONAL_SIGNAL_CURVES',
+    'SEASONAL_SPLIT_ABOVE_USUAL',
+    'SEASONAL_MIN_CURVES',
+    'SEASONAL_WEAK_VOTE_SHARE',
+    'SEASONAL_WEAK_MIN_SHARE',
+    'SEASONAL_JOIN_TOLERANCE',
+    'SEASONAL_JOIN_GAP_DAYS',
+    'SEASONAL_EDGE_TOLERANCE_DAYS',
+    'SEASONAL_FLAT_SHARE',
     'SEASONAL_HALF_WINDOW_DAYS',
+    'SEASONAL_BRIEF_HALF_WINDOW_DAYS',
     'SEASONAL_MAX_GAP_DAYS',
     'SEASONAL_MAX_PAUSE_DAYS',
     'SEASONAL_MAX_WINDOW',
+    'SEASONAL_MIN_BRIEF_DAYS',
+    'SEASONAL_MIN_BRIEF_VOTES',
+    'SEASONAL_MIN_MOVE_DAYS',
     'SEASONAL_MIN_RUN_DAYS',
+    'SEASONAL_MIN_CONSISTENCY',
+    '_seasonal_majority',
     'SEASONAL_MIN_SEASON_DAYS',
-    'SEASONAL_MIN_SEASON_SHARE',
+    'SEASONAL_MIN_VOTED_DAYS',
+    'SEASONAL_MIN_YEAR_RATE',
+    'SEASONAL_RATE_ABOVE_USUAL',
+    'SEASONAL_RECENT_YEARS',
     'SEASONAL_ROLL_MAX_OFFSET',
     'SEASONAL_ROLL_MIN_ANCHORS',
     'SEASONAL_ROLL_MIN_GAP_RATIO',
@@ -63,6 +82,7 @@ __all__ = [
     '_screener_seasonal_signal',
     '_screener_structure_signal',
     '_SeasonalCurve',
+    '_seasonal_add_brief_seasons',
     '_seasonal_aggregate_dir',
     '_seasonal_bridge_pauses',
     '_seasonal_confirmed_votes',
@@ -70,17 +90,34 @@ __all__ = [
     '_seasonal_days_string',
     '_seasonal_direction_at',
     '_seasonal_distinct_curves',
-    '_seasonal_drop_minor_seasons',
+    '_seasonal_drop_short_seasons',
+    '_seasonal_drop_unreliable_seasons',
+    '_seasonal_edged_seasons',
     '_seasonal_gated_sequence',
+    '_seasonal_seasons',
+    '_seasonal_split_seasons',
+    '_seasonal_strong_seasons',
+    '_seasonal_is_strong',
+    '_seasonal_votes',
+    '_seasonal_faint_votes',
+    '_seasonal_weak_seasons',
+    '_seasonal_fill_seasons',
+    '_seasonal_is_distinct',
+    '_seasonal_is_reliable',
+    '_seasonal_join_seasons',
     '_seasonal_min_move',
+    '_seasonal_scale',
+    '_seasonal_usual_share',
     '_seasonal_path',
     '_seasonal_runs',
     '_seasonal_season_edges',
-    '_seasonal_season_share',
     '_seasonal_signal_at',
+    '_seasonal_weak_today',
     '_seasonal_smear',
-    '_seasonal_vote',
     '_seasonal_window_curve',
+    '_seasonal_year_levels',
+    '_seasonal_year_rate',
+    '_seasonal_year_share',
     '_signal_dir',
     '_three_three_seasonal_at',
     '_three_three_seasonal_sequence',
@@ -101,7 +138,7 @@ __all__ = [
 #  Three signals, summed into `score` (-3 … +3) by screener_score(). The plain COT
 #  sign was dropped on 2026-08-29 (a constant in structurally-hedged markets).
 #  Each is computed to match the on-chart logic; cot_hedge matches the chart's 6M range:
-#   - seasonal:  3-of-4 confirmation (of the four 5/10/15Y+max curves at least three share a direction, none opposes), each curve judged on the 21 days centred on the day (the slope the Seasonals tab draws there), read over a short trailing window [today-SEASONAL_WINDOW_DAYS, today] so a season active now OR within the last few days still counts, a pause of up to SEASONAL_MAX_PAUSE_DAYS inside a season bridged, and only inside a season lasting SEASONAL_MIN_SEASON_DAYS whose curves move SEASONAL_MIN_SEASON_SHARE of their range; else neutral
+#   - seasonal:  a strong season (_seasonal_gated_sequence): three of the four 5/10/15Y+max curves share a direction, the 5Y counting least (_seasonal_aggregate_dir), each curve judged on the 21 days centred on the day (the slope the Seasonals tab draws there), a pause of up to SEASONAL_MAX_PAUSE_DAYS inside a season bridged, and only inside a season lasting SEASONAL_MIN_SEASON_DAYS that the market made in SEASONAL_MIN_YEAR_RATE of its years, from the curves' low to their top, and clearly more often than it goes that way in any other weeks; else neutral (a weak season is `seasonal_weak`, drawn and not scored)
 #   - cot_hedge: latest net vs midpoint of the trailing 6M window     [COT Hedging Program]
 #   - structure: front contract > next contract = premium (backwardation) — read off the
 #                same calendar_spread_series the chart pane draws (volume-led front),
@@ -125,8 +162,8 @@ def _cot_net(row):
 
 # The seasonal lookback windows: three fixed look-backs (5/10/15Y) plus a 'max' curve
 # built from the full available history. The screener seasonal signal applies a 3-of-4
-# confirmation rule across the resulting distinct curves (quality > quantity); see
-# _screener_seasonal_signal. The old (5,10,20,40) set masked the seasons of markets with
+# confirmation rule across the resulting distinct curves (quality > quantity), in which the
+# 5Y counts least; see _seasonal_aggregate_dir. The old (5,10,20,40) set masked the seasons of markets with
 # ~20-30y of history: the 40Y window capped at available data and ended up near-identical
 # to the 20Y curve (e.g. copper's ~27y produced twin 20Y/25Y curves, both flat right where
 # its 5/10/15Y curves were clearly bearish). Spacing the look-backs 5/10/15 and making the
@@ -166,40 +203,142 @@ SEASONAL_MAX_WINDOW = 100   # 'max' curve: large enough to use every available y
 #     few days") and never pulls an onset earlier. With the centred judgement the run ends
 #     a few days short of the top, and the smear carries it there.
 #
-# (4) Season gate — SEASONAL_MIN_SEASON_DAYS and SEASONAL_MIN_SEASON_SHARE. Only long, distinct
-#     seasons count (operator decision 2026-09-12: "nur längere und markante Seasonals, die 1-2
-#     Wochen oder länger bestehen"). A season is one run of the smeared sequence, the span the
-#     screener badge shows, tail included. It must last SEASONAL_MIN_SEASON_DAYS, and its curves
-#     must move by SEASONAL_MIN_SEASON_SHARE of their own yearly range, across the windows its
-#     first and last confirmed days were judged on: the leg the Seasonals tab draws, measured
-#     against the scale that tab draws it on. A season failing either is removed with the votes
-#     that seed it, as if they had never been cast. A season that passes stays exactly as it was,
-#     except where a removed opposite season had been cancelling its first or last days.
-#     The share was 0.25 until 2026-12-06 and is 0.20 since (operator: "20% reichen auch"), after
-#     live cattle's year-end rise (12 Dec - 3 Jan, up in 14 of the last 15 years) measured 0.20
-#     and fell out. Board-wide on that day's data: 83 seasons -> 104, directional market-days
-#     2,422 -> 2,857; soybean oil turned bearish and the kiwi bullish that day.
+# (4) Season gate — SEASONAL_MIN_VOTED_DAYS. Only lasting, distinct seasons count,
+#     of one to two weeks or longer (since 2026-09-12). A season is one run of the smeared sequence. One
+#     that lasts less is removed with the votes that seed it, as if they had never been cast. A season
+#     that passes stays exactly as it was, except where a removed opposite season had been cancelling
+#     its first or last days. The two weeks themselves are measured in step 5, between the edges: a
+#     21-day window sees a season of 14 or 15 days on fewer days than it lasts. Until 2026-12-25 the 14
+#     were asked of the vote as well, and the 30Y's fall of Feb 2-16 went with 11. Then 11 were asked,
+#     which kept WTI's season from running on to Jan 26; since step 8 it does, on purpose, and 10 let in
+#     the S&P 500's rise of May 24 - Jun 8 (16 of 26 years, 12 of the last 15). Until the same day a
+#     season also had to move a fifth of its curves' yearly range (a quarter until 2026-12-06). That was
+#     dropped; step 6 says what a distinct season is instead.
 #
 # (5) Season edges — SEASONAL_EDGE_PACE. Steps 1-4 say WHICH seasons there are; this one says
 #     from when to when: from the day after the curves' low to the day of their top, read off
-#     the curves the Seasonals tab draws (operator, 2026-12-25: platinum "9.12 bis 26.12", the
-#     Australian dollar "19.12 bis 11. Januar", where the vote said Dec 2 - Jan 1 and Dec 23 -
-#     Jan 10). A 21-day window cannot place a turn to the day: it answers late to a low, and a
-#     steep rise keeps it positive past the top. An edge moves at most SEASONAL_HALF_WINDOW_DAYS,
-#     which is as far as the vote can see. Days at either end on which the curves make less than
-#     SEASONAL_EDGE_PACE of the season's average daily move are not part of it: platinum stood
-#     hardly higher on Dec 8 than on Nov 27, and then made its whole rise in 18 days. They
-#     do belong to it when three of the four curves make that pace on them, the vote's own
-#     majority: the average is then slow only because one curve still runs the other way, and one
-#     curve does not hold a season back. WTI's low is Dec 9 (5Y, 10Y and Max had turned by Dec 10), and
-#     its 15Y curve, falling on to Dec 18, had moved the start to Dec 19 (operator, 2026-12-25). A
-#     season shorter than SEASONAL_MIN_SEASON_DAYS between its edges does not count (step 4's
-#     rule, on the span the badge now shows).
+#     the curves the Seasonals tab draws: platinum Dec 9 - Dec 26 and the Australian dollar
+#     Dec 19 - Jan 12, where the vote said Dec 2 - Jan 1 and Dec 23 - Jan 10. A 21-day window cannot
+#     place a turn to the day: it answers late to a low, and a steep rise keeps it positive past the
+#     top. An edge moves at most SEASONAL_HALF_WINDOW_DAYS, which is as far as the vote can see. Days at
+#     either end on which the curves make less than SEASONAL_EDGE_PACE of the season's average daily
+#     move are not part of it: platinum stood hardly higher on Dec 8 than on Nov 27, and then made its
+#     whole rise in 18 days. They do belong to it when three of the four curves make that pace on them,
+#     the vote's own majority: the average is then slow only because one curve still runs the other way,
+#     and one curve does not hold a season back. WTI's low is Dec 9 (5Y, 10Y and Max had turned by Dec
+#     10), and its 15Y curve, falling on to Dec 18, had moved the start to Dec 19. A season shorter than
+#     SEASONAL_MIN_SEASON_DAYS between its edges does not count. Leaving slow days out only places an
+#     edge, it does not cost a season: the pound rises from its low on Nov 22 to Dec 3 and goes sideways
+#     to its top on Dec 14, and the 11 days left of that were dropped. From SEASONAL_MIN_MOVE_DAYS of
+#     move on, the slow days come back on the side that takes fewer of them. A move of fewer days is a
+#     jump. They come back until all but SEASONAL_FLAT_SHARE of the move is made, not to the very last
+#     extreme: copper falls from Jul 30 to Aug 9 and goes flat, a hair lower on Aug 19. Ending there it
+#     had 15 of 26 years and was dropped, by Aug 14 it has 19. Any share from 0.02 to 0.05 ends it on
+#     Aug 17; at 0.08 the pound's season above moves.
+#
+# (6) Year rate — SEASONAL_MIN_YEAR_RATE. A season is significant when the market made it in most
+#     years: from its low to its top, prices went its way in at least this share of the years the
+#     max curve averages, and in the running year once the season is over. An average says
+#     nothing about that, a few big years carry it: coffee's 22 Jan - 22 Feb rise passed the old range
+#     gate and had come in 11 of 27 years, the pound's fall of June in 9 of 26. Why 0.60: a random
+#     window of a season's length, taken in the direction its own curves point, is already right in 56 %
+#     of the years (median). At 0.65 WTI's year-end rise goes (16 of 25), at 0.80 nine seasons are left
+#     on the whole board. The last SEASONAL_RECENT_YEARS finished seasons can carry one alone, at the
+#     same rate, while more than half of all years went its way too. The bonds' fall of early February
+#     came in 14 or 15 of 26 years and in 9 of the last 15, the 2Y's from September to November in 13 of
+#     25 and 10 of 15: three of the four curves are made of those years. It is the softer half of the
+#     rule: 55 % of random windows on which three curves agree pass both halves, 39 % the first alone.
+#     Board-wide on that day's data: 93 seasons -> 133. The rate is averaged over edges up to
+#     SEASONAL_EDGE_TOLERANCE_DAYS earlier and later (_seasonal_year_share), because one day decided it:
+#     from Feb 16 the S&P 500 and the Nasdaq both fell in 16 of 26 years to Mar 10 and in 14 and 15 to
+#     Mar 11. The Nasdaq's curves turn on the 10th and it had a season, the S&P's on the 11th and it had
+#     none. Averaged, they and the Dow stand at 57 to 59 % and none has one. Taking the best of the
+#     neighbouring days instead lets 77 % of the random windows pass, the average 48 %. With step 7: 158
+#     seasons -> 142. Against the trend of its market a season needs less than 60 %, as long as it is
+#     more than half: SEASONAL_RATE_ABOVE_USUAL above how often the market goes that way in any window
+#     as long. The S&P 500 falls over 24 days in 37 % of the years and from Feb 16 to Mar 11 in 57 %,
+#     more often than in 99 % of all such windows; 60 % asked of it what no fall can give. A move
+#     against the trend is also measured without it, in the vote and in step 7 (_seasonal_scale). Only
+#     against: taking the trend out both ways cost gold's January, 23 of 26 years. 160 seasons -> 179.
+#
+# (7) Brief seasons — SEASONAL_BRIEF_MIN_SHARE. The vote asks three curves to move enough on the
+#     same day, and curves that rise a few days apart meet that on a handful of days: the pound
+#     rises from Apr 8 to Apr 29 on all four, in 19 of 26 years, and showed three days of votes.
+#     A season step 4 takes out for that is judged as a whole instead: from
+#     its low to its top three curves have to move by this share of their range (the 5Y counting
+#     least, as in the vote), at the year rate of step 6. It only fills days no other season holds. With
+#     step 5's slow days: 133 seasons -> 158. On the same terms a season may be as short as
+#     SEASONAL_MIN_BRIEF_DAYS: the euro falls from Apr 30 to May 12 by 26 to 39 % of its curves' range,
+#     in 17 of 26 years. Of random windows of 7 to 13 days on which three curves agree, 2 % pass. 143
+#     seasons -> 155. Two days of votes are enough to look at one (SEASONAL_MIN_BRIEF_VOTES), and its
+#     year rate is every season's, the recent years included: the euro falls from Feb 5 to Feb 26 in 17
+#     of 26 years and showed two days of votes, Brent rises from Aug 17 to Aug 29 in 17 of 18. One day
+#     is too few: a stray vote then displaces the pound's April. 155 -> 160. They are looked for a
+#     second time with the vote on 17 days (SEASONAL_BRIEF_HALF_WINDOW_DAYS). A day needs 62 % of its
+#     window to go one way, which is 13 days of 21, so a shorter move between two opposite ones never
+#     got a vote: the Dow falls from Sep 20 to Sep 30 on all four curves. Of 17 days ten are enough,
+#     SEASONAL_MIN_MOVE_DAYS. The Dow votes on the same six days with 6, 7 or 8 either side; 8 lets in
+#     the least beside it, 179 -> 187 (7: 194). Instead of the 21 days it cost the pound's April and the
+#     euro's February.
+#
+# (8) Joined seasons. The bridge of step 3 counts days between votes and stops at a week, however the
+#     curves move meanwhile. Where the next votes' low lies before the top of the season standing,
+#     nothing separates the two, and the season runs on to the later top, provided the market made
+#     the whole at least as often as every part it takes in: the euro from Nov 24 to Dec 30 in 19 of
+#     25 years against 18 to Dec 14, WTI from Dec 10 to Jan 26 in 19 against 16 to Jan 14. A longer
+#     bridge instead (9 days for the euro) cost WTI's August and cocoa's spring. A season is carried on
+#     by votes of half the usual move too (SEASONAL_WEAK_VOTE_SHARE): gold rises from Dec 16 to Feb 24
+#     in 19 of 25 years, by 7 % on average, but before and after January too slowly to vote, and only
+#     Jan 9 - Feb 1 was a season. "As often" is within SEASONAL_JOIN_TOLERANCE, a quarter of one year:
+#     that whole came in 76.8 % and its January in 77.1 %. At 0.03 the euro runs on to Jan 12. Up to
+#     SEASONAL_JOIN_GAP_DAYS of days no season holds may lie between: gold's Jul 26 - Aug 10 and Aug 16
+#     - Sep 3 are 20 of 26 years as one, more than either. Tried last, so a season that may not join the
+#     next one still runs to its own top. A strong season (9) is never joined into a weak one. 187
+#     seasons -> 185.
+#
+# (9) Strong and weak. Only the
+#     strong ones are the signal: the market makes them SEASONAL_RATE_ABOVE_USUAL more often than it
+#     goes that way over any window as long (_seasonal_is_strong), 111 of the 185. The others are
+#     drawn hatched and count for nothing: the S&P 500 rises from Mar 12 to Apr 28 in 21 of 26 years,
+#     but over any seven weeks in 65 % of them. Beside them stand those too faint for the vote, half
+#     its move and SEASONAL_WEAK_MIN_SHARE of the range on three curves, at the same year rate: the
+#     Dow's rise of May 24 - Jun 8. Twenty seasons lie within a point of the line, so the turn of
+#     the year will move some of them across it.
+#     A market too young for a 15Y curve of its own (bitcoin: spot since Sep 2014, so 5Y, 10Y and max)
+#     has weak seasons only, however often they came: a dozen years carry no signal. The same rules
+#     find them, and "three curves" then means all it has (_seasonal_majority). Two curves have none.
+#
+# (10) Counter-moves. A season may hold a move against itself that is one of its own: the Russell rises
+#     from Oct 28 to Dec 4, but on all four curves falls from Nov 12 to Nov 20.
+#     One of a week or more divides the season when it
+#     came SEASONAL_SPLIT_ABOVE_USUAL more often than the market goes that way in any such window (55 %
+#     of 39 years against 44 %) and what is left on either side holds as a season itself. Each part is
+#     then judged on its own: Nov 21 - Dec 4 rose in 33 of 39 years and is strong, which the whole
+#     never was. The line is 10 and not the 12 points of a strong season to take in that one case, and
+#     of 143 seasons with such a move on the board it divides no other.
+SEASONAL_SPLIT_ABOVE_USUAL = 0.10 # what a move against a season needs to divide it
+SEASONAL_SIGNAL_CURVES = 4  # distinct curves a season needs to be strong, i.e. a signal
+SEASONAL_MIN_CURVES = 3     # and to be a (weak) season at all
+SEASONAL_MIN_CONSISTENCY = 0.62  # of a window's days have to go the way it moves
 SEASONAL_MIN_RUN_DAYS = 3   # a raw run must hold >= this many days to count as real (flicker filter)
 SEASONAL_WINDOW_DAYS = 3
 SEASONAL_MIN_SEASON_DAYS = 14
-SEASONAL_MIN_SEASON_SHARE = 0.20
+SEASONAL_MIN_BRIEF_DAYS = 7      # a distinct season may be this short (_seasonal_add_brief_seasons)
+SEASONAL_MIN_BRIEF_VOTES = 2     # raw votes in a row that point at one: its size speaks for it, not their number
+SEASONAL_MIN_MOVE_DAYS = 10      # a season trimmed to this many days gets its slow ones back; a shorter move is a jump
+SEASONAL_FLAT_SHARE = 0.03       # of a season's move: slow days beyond all but this much of it do not come back
+SEASONAL_MIN_VOTED_DAYS = 10     # what the vote has to show of a season of SEASONAL_MIN_SEASON_DAYS
+SEASONAL_MIN_YEAR_RATE = 0.60    # share of the years in which the market has to have made a season
+SEASONAL_RATE_ABOVE_USUAL = 0.12 # or this much above how often the market goes that way in any window; a strong season always
+SEASONAL_BRIEF_MIN_SHARE = 0.20  # of their yearly range, on three curves: what a briefly voted season has to move
+SEASONAL_WEAK_VOTE_SHARE = 0.5   # of the vote's move: enough to point at a weak season, and to carry one on
+SEASONAL_JOIN_GAP_DAYS = 5       # quiet days between two seasons that may still be one
+SEASONAL_JOIN_TOLERANCE = 0.01   # a joined season came as often as its parts within this share; one year of 25 is 0.04
+SEASONAL_WEAK_MIN_SHARE = 0.12   # of their yearly range, on three curves: what a weak season has to move
+SEASONAL_EDGE_TOLERANCE_DAYS = 2 # the year rate is averaged over edges up to this many days earlier and later
+SEASONAL_RECENT_YEARS = 15       # the years that can carry a season alone, with half of all behind them
 SEASONAL_HALF_WINDOW_DAYS = 10   # a day is judged on the 21 days centred on it (_seasonal_direction_at)
+SEASONAL_BRIEF_HALF_WINDOW_DAYS = 8 # and on 17 days, for a brief season between two opposite ones
 SEASONAL_MAX_PAUSE_DAYS = 7      # neutral days between two same-direction runs that still make one season
 SEASONAL_EDGE_PACE = 0.30        # days slower than this share of the season's average pace are not its first or last
 
@@ -235,11 +374,15 @@ def _max_gap_days(rows):
 class _SeasonalCurve(list):
     """A smoothed 365-day seasonal curve that also carries the unsmoothed one it was built from
     (`drawn`): the line the Seasonals tab draws. The vote reads the smoothed levels, the season
-    edges (_seasonal_season_edges) the drawn ones, whose lows and tops the smoothing would move."""
+    edges (_seasonal_season_edges) the drawn ones, whose lows and tops the smoothing would move.
+    `years` are the years it averages; the max curve also carries the market's `levels` in them and
+    in the running year (_seasonal_year_levels), which the year rate is counted on."""
 
-    def __init__(self, smoothed, drawn):
+    def __init__(self, smoothed, drawn, years=()):
         super().__init__(smoothed)
         self.drawn = drawn
+        self.years = list(years)
+        self.levels = None
 
 
 def _seasonal_window_curve(rows, years, latest_full):
@@ -255,7 +398,7 @@ def _seasonal_window_curve(rows, years, latest_full):
         if y < start or y > latest_full:
             continue
         by_year.setdefault(y, []).append((d, c))
-    paths = []
+    paths, used = [], []
     for y in sorted(by_year):
         yr = sorted(by_year[y])
         if len(yr) < 120 or int(yr[0][0][5:7]) > 3:
@@ -281,6 +424,7 @@ def _seasonal_window_curve(rows, years, latest_full):
             vals[cursor] = lastv
             cursor += 1
         paths.append(vals)
+        used.append(y)
     if not paths:
         return None
 
@@ -305,7 +449,7 @@ def _seasonal_window_curve(rows, years, latest_full):
     def smooth(i, radius=3):
         return sum(at(i + off) for off in range(-radius, radius + 1)) / (2 * radius + 1)
 
-    return _SeasonalCurve([smooth(i) for i in range(365)], raw_curve), len(paths)
+    return _SeasonalCurve([smooth(i) for i in range(365)], raw_curve, used), len(paths)
 
 
 def _seasonal_path(curve, start, days):
@@ -321,13 +465,28 @@ def _seasonal_path(curve, start, days):
     return [curve[i % n] + (i // n) * carry for i in range(start, start + days + 1)]
 
 
+def _seasonal_scale(curve, direction):
+    """What a move of `direction` on this curve is measured against: its yearly range, and for a move
+    against the curve's own trend the range that is left without that trend, if smaller. The S&P
+    500's range is two thirds trend; a fall of 10 % of it is a third of everything else it does."""
+    full = max(curve) - min(curve)
+    trend = curve[-1] - curve[0]
+    if trend * direction >= 0:
+        return full
+    step = trend / (len(curve) - 1)
+    flat = [level - step * day for day, level in enumerate(curve)]
+    return min(full, max(flat) - min(flat))
+
+
 def _seasonal_min_move(curve):
-    """The move a forward window must make on this curve to count: scaled to the curve's own
-    yearly range, with a floor and a cap. None for a curve too flat to ever fire."""
-    curve_range = max(curve) - min(curve)
-    if curve_range < 0.5:
+    """The move a window must make on this curve to count, {+1: rising, -1: falling}: a share of what
+    such a move is measured against (_seasonal_scale), with a cap. None for a curve that does not
+    move at all. There is no floor in points: one
+    of 0.35 asked up to 70 % of their range of the 2Y note's curves, which could hardly ever vote,
+    where a commodity's need 12 % at most."""
+    if max(curve) <= min(curve):
         return None
-    return max(0.35, min(1.15, curve_range * 0.12))
+    return {v: min(1.15, _seasonal_scale(curve, v) * 0.12) for v in (1, -1)}
 
 
 def _seasonal_curve_direction(curve, cur):
@@ -337,26 +496,25 @@ def _seasonal_curve_direction(curve, cur):
     and consistent. That is the slope the Seasonals tab draws through the day. Not the
     window AHEAD of it: that one ran half a window early at both ends -- on while the curve
     was still falling into its low, off ten days before its top (see the SEASONAL_* comment).
-    Move is scaled to the curve's own yearly range (with a floor), so flat years never fire.
+    Move is scaled to the curve's own yearly range (_seasonal_min_move).
     A window over the year end reads on across Dec 31 in either direction (_seasonal_path)."""
     return _seasonal_direction_at(curve, cur, _seasonal_min_move(curve))
 
 
-def _seasonal_direction_at(curve, cur, min_move):
+def _seasonal_direction_at(curve, cur, min_move, half=SEASONAL_HALF_WINDOW_DAYS):
     """_seasonal_curve_direction with the curve's _seasonal_min_move already taken: the vote
     over a whole year reads it once per curve, not once per day (a 365-element max and min
     each time, ~60 % of the vote's cost)."""
     if min_move is None:
         return 0
-    min_consistency = 0.62
-    path = _seasonal_path(curve, cur - SEASONAL_HALF_WINDOW_DAYS, 2 * SEASONAL_HALF_WINDOW_DAYS)
+    path = _seasonal_path(curve, cur - half, 2 * half)
     move = path[-1] - path[0]
-    if abs(move) < min_move:
-        return 0
     direction = 1 if move > 0 else -1
+    if not move or abs(move) < min_move[direction]:
+        return 0
     deltas = [b - a for a, b in zip(path, path[1:])]
     consistency = sum(1 for d in deltas if d * direction > 0) / len(deltas)
-    if consistency < min_consistency:
+    if consistency < SEASONAL_MIN_CONSISTENCY:
         return 0
     return direction
 
@@ -465,11 +623,13 @@ def mark_seasonal_roll_days(key, cfg, rows):
 
 
 def _seasonal_distinct_curves(seasonal_history):
-    """Cleaned seasonal history -> list of the distinct 5/10/15Y + max-history curves.
+    """Cleaned seasonal history -> list of the distinct 5/10/15Y + max-history curves, in that
+    order (the vote knows the 5Y by its place).
     Curves drawing on the same number of years are collapsed to one (a short-history
     market's 15Y and max curves are identical), so a short-history market contributes
     fewer than four. Returns None when there is no usable history; a list shorter than
-    four means too little history for a 3-of-4 vote.
+    four means too little history for a signal: three curves make weak seasons at most
+    (SEASONAL_MIN_CURVES).
 
     Built on the roll-adjusted level, not the raw close: on a bar mark_seasonal_roll_days
     marked, the overnight gap is the spread between two contracts and is taken out. History
@@ -507,24 +667,98 @@ def _seasonal_distinct_curves(seasonal_history):
         if built is not None:
             curve, years_used = built
             distinct[years_used] = curve
-    return list(distinct.values())
+    curves = list(distinct.values())
+    if len(curves) >= SEASONAL_MIN_CURVES:
+        # The years the max curve averages, and the running one: a season that is over in it counts.
+        running = [row for row in rows if int(row[0][:4]) == latest_full + 1]
+        whole = running and _max_gap_days(running) <= SEASONAL_MAX_GAP_DAYS
+        curves[-1].levels = _seasonal_year_levels(
+            rows, curves[-1].years + ([latest_full + 1] if whole else []))
+    return curves
 
 
-def _seasonal_aggregate_dir(curves, doy):
-    """3-of-4 vote across the distinct curves at one day-of-year -> +1 / -1 / 0.
-    Fires only when >=3 curves share a direction AND none points the opposite way."""
-    return _seasonal_vote([_seasonal_curve_direction(c, doy) for c in curves])
+def _seasonal_year_levels(rows, years):
+    """{year: 365 levels}: where the market stood on each day-of-year slot of the given years, off
+    the (date, level) rows the curves are built on. A day without a bar carries the last one's
+    level, over the turn of the year too; None before the first bar and after the last, so a
+    season still running in the latest year has no end there and is not counted."""
+    wanted, out = set(years), {}
+    level, year, slots, cursor = None, None, None, 0
+    for d, value in rows:
+        y = int(d[:4])
+        if y != year:
+            if slots is not None:
+                slots[cursor:] = [level] * (365 - cursor)
+            year, slots, cursor = y, [None] * 365, 0
+            if y in wanted:
+                out[y] = slots
+        idx = _screener_doy(d)
+        if idx is not None:                      # Feb 29 has no slot of its own
+            slots[cursor:idx] = [level] * (idx - cursor)
+            slots[idx] = value
+            cursor = idx + 1
+        level = value
+    return out
 
 
-def _seasonal_vote(dirs):
-    """The 3-of-4 rule over one day's curve directions (see _seasonal_aggregate_dir)."""
-    bull = dirs.count(1)
-    bear = dirs.count(-1)
-    if bull >= 3 and bear == 0:
-        return 1
-    if bear >= 3 and bull == 0:
-        return -1
+def _seasonal_aggregate_dir(curves, doy, moves=None, half=SEASONAL_HALF_WINDOW_DAYS):
+    """The vote of the four curves (5Y, 10Y, 15Y, max) at one day-of-year -> +1 / -1 / 0. Three of
+    them have to share a direction, and the 5Y counts least: its years are
+    in the other three as well, and one of them moves it by a fifth.
+      - 10Y, 15Y and max agree: that is the direction, whatever the 5Y does.
+      - Two of them and the 5Y agree: the third longer curve may be undecided, but blocks when it
+        votes the other way.
+    `moves` are the curves' _seasonal_min_move when the caller already has them, `half` the days
+    either side of `doy` they are judged on."""
+    moves = moves or [_seasonal_min_move(c) for c in curves]
+    return _seasonal_majority([_seasonal_direction_at(c, doy, m, half) for c, m in zip(curves, moves)])
+
+
+def _seasonal_majority(votes):
+    """_seasonal_aggregate_dir's rule on one day's four votes. Of three (a market without a 15Y curve
+    of its own) all have to agree."""
+    five, *longer = votes
+    for v in (1, -1):
+        agree = longer.count(v)
+        if agree == 3:
+            return v
+        if agree == 2 and five == v:
+            return 0 if -v in longer else v
     return 0
+
+
+def _seasonal_votes(curves, moves, half=SEASONAL_HALF_WINDOW_DAYS):
+    """_seasonal_aggregate_dir of every day of the year. Each curve's rising and falling days are
+    summed up once, not counted again in every day's window."""
+    n = len(curves[0])
+    votes = []
+    for curve, least in zip(curves, moves):
+        if least is None:
+            votes.append([0] * n)
+            continue
+        path = _seasonal_path(curve, -half, n + 2 * half)
+        rose, fell = [0], [0]
+        for a, b in zip(path, path[1:]):
+            rose.append(rose[-1] + (b - a > 0))
+            fell.append(fell[-1] + (a - b > 0))
+        days = 2 * half
+        row = []
+        for d in range(n):
+            move = path[d + days] - path[d]
+            v = 1 if move > 0 else -1
+            count = rose if v == 1 else fell
+            row.append(v if move and abs(move) >= least[v]
+                       and (count[d + days] - count[d]) / days >= SEASONAL_MIN_CONSISTENCY else 0)
+        votes.append(row)
+    return [_seasonal_majority(day) for day in zip(*votes)]
+
+
+def _seasonal_faint_votes(curves, half=SEASONAL_HALF_WINDOW_DAYS):
+    """The confirmed votes with SEASONAL_WEAK_VOTE_SHARE of the move a vote needs."""
+    moves = [m and {v: move * SEASONAL_WEAK_VOTE_SHARE for v, move in m.items()}
+             for m in map(_seasonal_min_move, curves)]
+    return _seasonal_bridge_pauses(_seasonal_confirmed_votes(
+        _seasonal_votes(curves, moves, half), SEASONAL_MIN_BRIEF_VOTES))
 
 
 def _seasonal_runs(seq):
@@ -597,33 +831,15 @@ def _seasonal_smear(conf):
     return out
 
 
-def _seasonal_season_share(curves, first, last, direction):
-    """How distinct a season is: each curve's move in the season's direction, from the start of
-    the window its first confirmed day was judged on to the end of its last one's, as a share of
-    that curve's yearly range, averaged over the curves. 1.0 spans the whole Seasonals chart; a
-    wiggle on a trending curve is a few hundredths."""
-    shares = []
-    for curve in curves:
-        rng = max(curve) - min(curve)
-        path = _seasonal_path(curve, first - SEASONAL_HALF_WINDOW_DAYS,
-                              last - first + 2 * SEASONAL_HALF_WINDOW_DAYS)
-        shares.append((path[-1] - path[0]) * direction / rng if rng > 0 else 0.0)
-    return sum(shares) / len(shares) if shares else 0.0
-
-
-def _seasonal_drop_minor_seasons(conf, curves):
-    """Season gate: the confirmed votes with every season taken out that lasts less than
-    SEASONAL_MIN_SEASON_DAYS or moves less than SEASONAL_MIN_SEASON_SHARE of its curves' range.
-    A season is one run of the smeared sequence, the span the badge shows. It goes together
-    with the votes in its trailing window that seed it, so smearing again leaves no stub, and
-    an opposite season it had been cancelling gets those days back. Returns a new list."""
+def _seasonal_drop_short_seasons(conf):
+    """Season gate: the confirmed votes with every season taken out that shows on less than
+    SEASONAL_MIN_VOTED_DAYS. A season is one run of the smeared sequence. It goes together with
+    the votes in its trailing window that seed it, so smearing again leaves no stub, and an
+    opposite season it had been cancelling gets those days back. Returns a new list."""
     n = len(conf)
     kept = list(conf)
     for start, length, v in _seasonal_runs(_seasonal_smear(conf)):
-        voted = [off for off in range(length) if conf[(start + off) % n] == v]
-        if (length >= SEASONAL_MIN_SEASON_DAYS and voted
-                and _seasonal_season_share(curves, start + voted[0], start + voted[-1], v)
-                >= SEASONAL_MIN_SEASON_SHARE):
+        if length >= SEASONAL_MIN_VOTED_DAYS:
             continue
         for off in range(-SEASONAL_WINDOW_DAYS, length):
             if kept[(start + off) % n] == v:
@@ -631,8 +847,8 @@ def _seasonal_drop_minor_seasons(conf, curves):
     return kept
 
 
-def _seasonal_season_edges(seq, curves):
-    """Season edges: every run of the gated sequence laid from the day after its curves' low to
+def _seasonal_edged_seasons(seq, curves, shortest=SEASONAL_MIN_SEASON_DAYS):
+    """Season edges: (first day, days, direction, days voted) of every run of the gated sequence laid from the day after its curves' low to
     the day of their top (from the top to the low for a bearish one). Read off the drawn curves,
     each on its own yearly range, averaged. The low is searched up to the middle of the run and
     the top from there on, each at most SEASONAL_HALF_WINDOW_DAYS outside it and never past the
@@ -640,10 +856,12 @@ def _seasonal_season_edges(seq, curves):
     at least SEASONAL_EDGE_PACE of the average daily move between the plain low and top, so a
     curve creeping along before its rise does not open the season. The slow days stay when three
     of the four curves make that pace on them: a single curve still running the other way does
-    not move an edge. What is then shorter than SEASONAL_MIN_SEASON_DAYS is dropped. Returns a
-    new list."""
+    not move an edge. A season the slow days would leave with less than SEASONAL_MIN_SEASON_DAYS
+    gets them back on the side that takes fewer, when the move itself makes SEASONAL_MIN_MOVE_DAYS,
+    up to the first day that has made all but SEASONAL_FLAT_SHARE of the move.
+    One that cannot make it keeps all of them. What is then shorter than `shortest` is dropped."""
     n = len(seq)
-    out = [0] * n
+    seasons = []
     drawn = [getattr(c, "drawn", c) for c in curves]
     ranges = [max(c) - min(c) for c in drawn]
     runs = _seasonal_runs(seq)
@@ -676,18 +894,264 @@ def _seasonal_season_edges(seq, curves):
             low = plain_low
         if most_move(top, plain_top):
             top = plain_top
-        if top - low < SEASONAL_MIN_SEASON_DAYS:
+        core = low, top
+        if SEASONAL_MIN_MOVE_DAYS <= top - low < SEASONAL_MIN_SEASON_DAYS:
+            # Leaving out slow days must not cost the season: the shortest span that lasts.
+            spans = [(low, plain_top), (plain_low, top), (plain_low, plain_top)]
+            low, top = min((s for s in spans if s[1] - s[0] >= SEASONAL_MIN_SEASON_DAYS),
+                           key=lambda s: s[1] - s[0], default=(low, top))
+            # Nor do flat ones come back for a hair's breadth at their far end.
+            flat = SEASONAL_FLAT_SHARE * (level[top] - level[low])
+            if top != core[1]:
+                top = min(d for d in range(low + SEASONAL_MIN_SEASON_DAYS, top + 1)
+                          if level[d] >= level[top] - flat)
+            if low != core[0]:
+                low = max(d for d in range(low, top - SEASONAL_MIN_SEASON_DAYS + 1)
+                          if level[d] <= level[low] + flat)
+        if max(top - low, plain_top - plain_low) < SEASONAL_MIN_SEASON_DAYS:
+            low, top = plain_low, plain_top
+        if top - low < shortest:
             continue
-        for d in range(low + 1, top + 1):
-            out[(first + d) % n] = v
+        seasons.append(((first + low + 1) % n, top - low, v, length))
+    return seasons
+
+
+def _seasonal_season_edges(seq, curves):
+    """The gated sequence with every season on its edges (_seasonal_edged_seasons). A new list."""
+    n = len(seq)
+    out = [0] * n
+    for start, length, v, _ in _seasonal_edged_seasons(seq, curves):
+        for off in range(length):
+            out[(start + off) % n] = v
     return out
 
 
-def _seasonal_gated_sequence(curves):
-    """365-day direction sequence (+1 / -1 / 0) -- the canonical seasonal direction by
-    day-of-year, shared by the screener signal, the Weekly-Outlook event, and the
-    3/3 period log. Each curve votes on the window centred on the day
-    (_seasonal_direction_at), then five steps (see the SEASONAL_* comment above):
+def _seasonal_year_rate(levels, start, length, direction, latest=None):
+    """(years the market made the season in, years counted): from the level on the day before its
+    first (the low) to the one on its last (the top), in every year of _seasonal_year_levels that
+    holds both, or in the `latest` of them. A season over the year end begins in one year and ends
+    in the next."""
+    went = counted = 0
+    low_year, low_day = divmod(start - 1, 365)
+    top_year, top_day = divmod(start + length - 1, 365)
+    for year in sorted(levels, reverse=True):
+        low, top = levels.get(year + low_year), levels.get(year + top_year)
+        if not low or not top:
+            continue
+        low, top = low[low_day], top[top_day]
+        if low is None or top is None:
+            continue
+        counted += 1
+        went += (top - low) * direction > 0
+        if counted == latest:
+            break
+    return went, counted
+
+
+def _seasonal_year_share(levels, start, length, direction, latest=None):
+    """The share of the years that made the season, over all its placements with either edge up to
+    SEASONAL_EDGE_TOLERANCE_DAYS earlier or later: no single day decides it. 0.0 without a year."""
+    went = counted = 0
+    shifts = range(-SEASONAL_EDGE_TOLERANCE_DAYS, SEASONAL_EDGE_TOLERANCE_DAYS + 1)
+    for first in shifts:
+        for last in shifts:
+            made, of = _seasonal_year_rate(levels, start + first, length + last - first,
+                                           direction, latest)
+            went += made
+            counted += of
+    return went / counted if counted else 0.0
+
+
+def _seasonal_usual_share(levels, length, direction):
+    """How often the market goes `direction` over this many days whatever the season: the share over
+    windows that start every week of the calendar. One that ends where it began counts half."""
+    went = counted = 0
+    for start in range(0, 365, 7):
+        made, of = _seasonal_year_rate(levels, start, length, direction)
+        against, _ = _seasonal_year_rate(levels, start, length, -direction)
+        went += (made + of - against) / 2
+        counted += of
+    return went / counted if counted else 0.0
+
+
+def _seasonal_is_reliable(levels, start, length, direction):
+    """The market made this season in SEASONAL_MIN_YEAR_RATE of its years (_seasonal_year_share). With
+    more than half of them, it is enough that the last SEASONAL_RECENT_YEARS made it at that rate,
+    or that all did SEASONAL_RATE_ABOVE_USUAL more often than the market goes that way anyway."""
+    share = _seasonal_year_share(levels, start, length, direction)
+    if share >= SEASONAL_MIN_YEAR_RATE:
+        return True
+    if share <= 0.5:
+        return False
+    recent = _seasonal_year_share(levels, start, length, direction, latest=SEASONAL_RECENT_YEARS)
+    return (recent >= SEASONAL_MIN_YEAR_RATE
+            or share >= _seasonal_usual_share(levels, length, direction) + SEASONAL_RATE_ABOVE_USUAL)
+
+
+def _seasonal_drop_unreliable_seasons(seq, curves):
+    """Year rate: the sequence without the seasons the market did not make in enough of its years
+    (_seasonal_is_reliable). Curves that carry no yearly levels (not built by
+    _seasonal_distinct_curves) are not judged. Returns a new list."""
+    n = len(seq)
+    out = list(seq)
+    levels = getattr(curves[-1], "levels", None)
+    if levels is None:
+        return out
+    for start, length, v in _seasonal_runs(seq):
+        if not _seasonal_is_reliable(levels, start, length, v):
+            for off in range(length):
+                out[(start + off) % n] = 0
+    return out
+
+
+def _seasonal_is_distinct(curves, start, length, direction, least=SEASONAL_BRIEF_MIN_SHARE):
+    """Three curves move by `least` of their yearly range (_seasonal_scale) over the
+    whole season, as the Seasonals tab draws them. The 5Y counts least, as in the vote: it cannot block the three
+    longer ones, and it is the third only when the missing one does not move as far the other way."""
+    shares = []
+    for curve in (getattr(c, "drawn", c) for c in curves):
+        scale = _seasonal_scale(curve, direction)
+        path = _seasonal_path(curve, start - 1, length)
+        shares.append((path[-1] - path[0]) * direction / scale if scale > 0 else 0.0)
+    five, longer = shares[0], shares[1:]
+    agree = sum(share >= least for share in longer)
+    return agree == 3 or (agree == 2 and five >= least and min(longer) > -least)
+
+
+def _seasonal_fill_seasons(seq, seasons, curves, least=SEASONAL_BRIEF_MIN_SHARE):
+    """`seq` with those of `seasons` (_seasonal_edged_seasons) that are distinct (_seasonal_is_distinct),
+    pass the year rate (_seasonal_is_reliable), and lie on days no other season holds, the ones of
+    SEASONAL_MIN_SEASON_DAYS first. Returns a new list."""
+    n = len(seq)
+    out = list(seq)
+    levels = getattr(curves[-1], "levels", None)
+    for start, length, v, _ in sorted(seasons, key=lambda s: s[1] < SEASONAL_MIN_SEASON_DAYS):
+        days = [(start + off) % n for off in range(length)]
+        if any(out[d] for d in days) or not _seasonal_is_distinct(curves, start, length, v, least):
+            continue
+        if levels is not None and not _seasonal_is_reliable(levels, start, length, v):
+            continue
+        for d in days:
+            out[d] = v
+    return out
+
+
+def _seasonal_add_brief_seasons(seq, conf, curves):
+    """Brief seasons: `seq` with the seasons of the confirmed votes `conf` that were taken out for
+    showing on less than SEASONAL_MIN_VOTED_DAYS or for lasting less than SEASONAL_MIN_SEASON_DAYS
+    (but SEASONAL_MIN_BRIEF_DAYS), where they hold as a whole (_seasonal_fill_seasons). Returns a
+    new list."""
+    seasons = _seasonal_edged_seasons(_seasonal_smear(conf), curves, SEASONAL_MIN_BRIEF_DAYS)
+    return _seasonal_fill_seasons(seq, [
+        s for s in seasons if s[1] < SEASONAL_MIN_SEASON_DAYS or s[3] < SEASONAL_MIN_VOTED_DAYS], curves)
+
+
+def _seasonal_join_seasons(seq, conf, curves):
+    """Joined seasons: `seq` with every season carried on over the votes of its direction whose own
+    season (_seasonal_edged_seasons) overlaps it or begins within SEASONAL_JOIN_GAP_DAYS of it, when the whole moves further than each
+    season it takes in, came at least as often (_seasonal_year_share, SEASONAL_JOIN_TOLERANCE) and is
+    strong if one of them is, and no opposite season lies between. Votes that touch no season
+    add none. Returns a new list."""
+    n = len(seq)
+    out = list(seq)
+    levels = getattr(curves[-1], "levels", None)
+    drawn = [c for c in (getattr(c, "drawn", c) for c in curves) if max(c) > min(c)]
+    voted = _seasonal_edged_seasons(_seasonal_smear(conf), curves, SEASONAL_MIN_BRIEF_DAYS)
+
+    def span(start, length, v, gap):
+        """The seasons of `out` this one overlaps or follows within `gap` days, and the first day
+        and days of them all."""
+        parts, rest, grown = [], [r for r in _seasonal_runs(out) if r[2] == v], True
+        while grown:
+            grown = False
+            for part in list(rest):
+                after, ahead = (part[0] - start) % n, (start - part[0]) % n
+                if after <= length + gap:
+                    length = max(length, after + part[1])
+                elif ahead <= part[1] + gap:
+                    start, length = part[0], max(part[1], ahead + length)
+                else:
+                    continue
+                parts.append(part)
+                rest.remove(part)
+                grown = True
+        return parts, start, length
+
+    def move(start, length, v):
+        paths = ((_seasonal_path(c, start - 1, length), max(c) - min(c)) for c in drawn)
+        return sum(v * (path[-1] - path[0]) / rng for path, rng in paths)
+
+    # Without a gap first: a season that may not join the next one still runs to its own top.
+    gaps = [0, SEASONAL_JOIN_GAP_DAYS]
+    while gaps:
+        joined = False
+        for start, length, v, _ in voted:
+            parts, first, days = span(start, length, v, gaps[0])
+            if not parts or days >= n or any(part[1] >= days for part in parts):
+                continue
+            if any(out[(first + off) % n] == -v for off in range(days)):
+                continue
+            if any(move(*part) >= move(first, days, v) for part in parts):
+                continue
+            if levels is not None:
+                share = _seasonal_year_share(levels, first, days, v) + SEASONAL_JOIN_TOLERANCE
+                if any(_seasonal_year_share(levels, *part) > share for part in parts):
+                    continue
+                if (not _seasonal_is_strong(levels, first, days, v)
+                        and any(_seasonal_is_strong(levels, *part) for part in parts)):
+                    continue
+            for off in range(days):
+                out[(first + off) % n] = v
+            joined = True
+        if not joined:
+            gaps.pop(0)
+    return out
+
+
+def _seasonal_split_seasons(seq, curves):
+    """Divided seasons: `seq` with every season cut in three by the largest move against it inside,
+    off the drawn curves, if that lasts SEASONAL_MIN_BRIEF_DAYS, is distinct (SEASONAL_WEAK_MIN_SHARE)
+    and came in more than half of the years and SEASONAL_SPLIT_ABOVE_USUAL more often than usual, and
+    if both parts left hold too: as long, as distinct, at the year rate. Curves that carry no yearly
+    levels are not judged. Returns a new list."""
+    n = len(seq)
+    out = list(seq)
+    levels = getattr(curves[-1], "levels", None)
+    if levels is None:
+        return out
+    drawn = [c for c in (getattr(c, "drawn", c) for c in curves) if max(c) > min(c)]
+    least = SEASONAL_MIN_BRIEF_DAYS
+
+    def holds(start, length, v):
+        return (length >= least and _seasonal_is_reliable(levels, start, length, v)
+                and _seasonal_is_distinct(curves, start, length, v, SEASONAL_WEAK_MIN_SHARE))
+
+    for start, length, v in _seasonal_runs(seq):
+        paths = [[v * level / (max(c) - min(c)) for level in _seasonal_path(c, start - 1, length)]
+                 for c in drawn]
+        level = [sum(day) for day in zip(*paths)]
+        # From day `top` of the path to day `low`, with room for a part on either side.
+        spans = [(level[top] - level[low], top, low) for top in range(least, length - 2 * least + 1)
+                 for low in range(top + least, length - least + 1)]
+        if not spans:
+            continue
+        drop, top, low = max(spans, key=lambda s: (s[0], -s[1], -s[2]))
+        first, days = (start + top) % n, low - top
+        if drop <= 0 or not _seasonal_is_distinct(curves, first, days, -v, SEASONAL_WEAK_MIN_SHARE):
+            continue
+        share = _seasonal_year_share(levels, first, days, -v)
+        if share <= 0.5 or share < _seasonal_usual_share(levels, days, -v) + SEASONAL_SPLIT_ABOVE_USUAL:
+            continue
+        if holds(start, top, v) and holds((start + low) % n, length - low, v):
+            for off in range(days):
+                out[(first + off) % n] = -v
+    return out
+
+
+def _seasonal_seasons(curves):
+    """365-day direction sequence (+1 / -1 / 0) of every season that holds, strong or not
+    (_seasonal_strong_seasons). Each curve votes on the window centred on the day, the 5Y counting least
+    (_seasonal_aggregate_dir), then nine steps (see the SEASONAL_* comment above):
       1. Flicker filter -- raw 3-of-4 runs shorter than SEASONAL_MIN_RUN_DAYS are dropped,
          so a one/two-day pre-run flicker never becomes the onset (no Vorlauf).
       2. Pause bridge -- two runs of one direction at most SEASONAL_MAX_PAUSE_DAYS apart are
@@ -696,49 +1160,106 @@ def _seasonal_gated_sequence(curves):
          [d - SEASONAL_WINDOW_DAYS, d] window, so a season active now OR just rolled off
          within the last few days still counts. The window is backward-looking, so it only
          extends a confirmed run's tail and never pulls an onset earlier.
-      4. Season gate -- a season shorter than SEASONAL_MIN_SEASON_DAYS, or fainter than
-         SEASONAL_MIN_SEASON_SHARE of its curves' range, does not count at all.
+      4. Season gate -- a season the vote shows on less than SEASONAL_MIN_VOTED_DAYS does not
+         count at all.
       5. Season edges -- what is left runs from the day after its curves' low to the day of
-         their top, as the Seasonals tab draws them.
-    All-zero when there are fewer than four distinct curves."""
+         their top, as the Seasonals tab draws them, and lasts SEASONAL_MIN_SEASON_DAYS.
+      6. Year rate -- a season the market did not make in SEASONAL_MIN_YEAR_RATE of its years, or
+         of the last SEASONAL_RECENT_YEARS, is not significant and does not count.
+      7. Brief seasons -- one that step 4 took out, or that lasts a week but not two, comes back when
+         it is distinct as a whole. Looked for again on SEASONAL_BRIEF_HALF_WINDOW_DAYS.
+      8. Joined seasons -- a season runs on over later votes whose low lies before its own top,
+         first over the votes of step 2, then over those that half the move is enough for.
+      9. Counter-moves -- a move against a season that is one of its own divides it in three.
+    All-zero when there are fewer than SEASONAL_MIN_CURVES distinct curves."""
     n = 365
-    if not curves or len(curves) < 4:
+    if not curves or len(curves) < SEASONAL_MIN_CURVES:
         return [0] * n
-    moves = [_seasonal_min_move(c) for c in curves]       # _seasonal_aggregate_dir, per day
-    raw = [_seasonal_vote([_seasonal_direction_at(c, d, m) for c, m in zip(curves, moves)])
-           for d in range(n)]
+    moves = [_seasonal_min_move(c) for c in curves]
+    raw = _seasonal_votes(curves, moves)
     conf = _seasonal_bridge_pauses(_seasonal_confirmed_votes(raw))
-    return _seasonal_season_edges(_seasonal_smear(_seasonal_drop_minor_seasons(conf, curves)), curves)
+    edged = _seasonal_season_edges(_seasonal_smear(_seasonal_drop_short_seasons(conf)), curves)
+    seasons = _seasonal_drop_unreliable_seasons(edged, curves)
+    for votes in (raw, _seasonal_votes(curves, moves, SEASONAL_BRIEF_HALF_WINDOW_DAYS)):
+        brief = _seasonal_bridge_pauses(_seasonal_confirmed_votes(votes, SEASONAL_MIN_BRIEF_VOTES))
+        seasons = _seasonal_add_brief_seasons(seasons, brief, curves)
+    seasons = _seasonal_join_seasons(seasons, conf, curves)
+    seasons = _seasonal_join_seasons(seasons, _seasonal_faint_votes(curves), curves)
+    return _seasonal_split_seasons(seasons, curves)
+
+
+def _seasonal_is_strong(levels, start, length, direction):
+    """The market makes this season SEASONAL_RATE_ABOVE_USUAL more often than it goes that way over any
+    window as long."""
+    return (_seasonal_year_share(levels, start, length, direction)
+            >= _seasonal_usual_share(levels, length, direction) + SEASONAL_RATE_ABOVE_USUAL)
+
+
+def _seasonal_strong_seasons(seasons, curves):
+    """The strong ones of `seasons` (_seasonal_seasons, _seasonal_is_strong): none on fewer than
+    SEASONAL_SIGNAL_CURVES. Curves that carry no yearly levels are not judged. Returns a new list."""
+    n = len(seasons)
+    if not curves or len(curves) < SEASONAL_SIGNAL_CURVES:
+        return [0] * n
+    out = list(seasons)
+    levels = getattr(curves[-1], "levels", None)
+    if levels is None:
+        return out
+    for start, length, v in _seasonal_runs(seasons):
+        if not _seasonal_is_strong(levels, start, length, v):
+            for off in range(length):
+                out[(start + off) % n] = 0
+    return out
+
+
+def _seasonal_weak_seasons(seasons, strong, curves):
+    """The weak seasons, which are drawn and count for no signal: those of `seasons` that are not
+    `strong`, and on the days left those that move too little for the vote. For them
+    SEASONAL_WEAK_VOTE_SHARE of the vote's move is enough to be looked at, and SEASONAL_WEAK_MIN_SHARE
+    of the range to be distinct; the year rate is every season's. Returns a new list."""
+    n = len(seasons)
+    if not curves or len(curves) < SEASONAL_MIN_CURVES:
+        return [0] * n
+    held = list(seasons)
+    for half in (SEASONAL_HALF_WINDOW_DAYS, SEASONAL_BRIEF_HALF_WINDOW_DAYS):
+        faint = _seasonal_smear(_seasonal_faint_votes(curves, half))
+        held = _seasonal_fill_seasons(held, _seasonal_edged_seasons(
+            faint, curves, SEASONAL_MIN_BRIEF_DAYS), curves, SEASONAL_WEAK_MIN_SHARE)
+    return [0 if s else v for v, s in zip(held, strong)]
+
+
+def _seasonal_gated_sequence(curves):
+    """365-day direction sequence (+1 / -1 / 0) of the strong seasons -- the canonical seasonal
+    direction by day-of-year, shared by the screener signal, the Weekly-Outlook event and the 3/3
+    period log. A weak season is neutral here."""
+    return _seasonal_strong_seasons(_seasonal_seasons(curves), curves)
 
 
 def _seasonal_signal_at(curves, doy, seq=None):
     """Gated seasonal direction at a day-of-year -> 'bullish' / 'bearish' / 'neutral'.
     Needs four distinct curves (else neutral); reads the trailing-window 3-of-4 sequence.
     `seq` is that sequence when the caller already built it."""
-    if not curves or len(curves) < 4:
+    if not curves or len(curves) < SEASONAL_SIGNAL_CURVES:
         return "neutral"
     v = (seq or _seasonal_gated_sequence(curves))[doy % 365]
     return "bullish" if v == 1 else "bearish" if v == -1 else "neutral"
 
 
 def _seasonal_days_string(seq):
-    """The gated sequence as one character per day-of-year slot: '+' bullish, '-' bearish,
-    '0' neutral (365 chars). Written into screener.json as `seasonal_days`, which the Seasonals
-    tab's timeline projects onto real dates -- the page draws the windows the badge reads and
+    """A sequence as one character per day-of-year slot: '+' bullish, '-' bearish, '0' neutral (365
+    chars). Written into screener.json as `seasonal_days` (strong) and `seasonal_days_weak`, which the
+    Seasonals tab's timeline projects onto real dates -- the page draws the windows the badge reads and
     never re-derives a season itself."""
     return "".join("+" if v == 1 else "-" if v == -1 else "0" for v in seq)
 
 
 def _screener_seasonal_signal(seasonal_history, curves=None, seq=None):
     """Tightened seasonal filter (quality > quantity). Builds the distinct 5/10/15Y + max
-    seasonal curves and combines three gates (via _seasonal_gated_sequence): (1) the 3-of-4
-    rule -- at least three of the four INDEPENDENT curves share a direction, each judged on
-    the window centred on the day, and none points the opposite way; (2) the flicker filter
-    (SEASONAL_MIN_RUN_DAYS) -- that aligned direction must hold for a sustained run, not a
-    one/two-day blip, so the signal never fires a few days early, while a pause of up to
-    SEASONAL_MAX_PAUSE_DAYS does not end it; and (3) the season gate -- only a season lasting
-    SEASONAL_MIN_SEASON_DAYS whose curves move SEASONAL_MIN_SEASON_SHARE of their range
-    counts. Fewer than four independent curves -> neutral. Returns
+    seasonal curves and reads their gated sequence (_seasonal_gated_sequence): three of the four
+    curves share a direction on the window centred on the day, the 5Y counting least; that
+    direction holds for a sustained run, a pause of up to SEASONAL_MAX_PAUSE_DAYS not ending it;
+    the season lasts SEASONAL_MIN_SEASON_DAYS; and the market made it in SEASONAL_MIN_YEAR_RATE
+    of its years. Fewer than four independent curves -> neutral. Returns
     'bullish' / 'bearish' / 'neutral', or None when there is no usable history.
 
     `curves` may be passed pre-built (by build_screener_summary) to avoid rebuilding the
@@ -751,6 +1272,13 @@ def _screener_seasonal_signal(seasonal_history, curves=None, seq=None):
     if cur is None:
         cur = 58
     return _seasonal_signal_at(curves, cur, seq=seq)
+
+
+def _seasonal_weak_today(weak):
+    """'bullish' / 'bearish' while a weak season runs today, else None."""
+    today = _screener_doy(date.today().isoformat())
+    v = weak[58 if today is None else today] if weak else 0      # Feb 29 reads Feb 28's slot
+    return "bullish" if v == 1 else "bearish" if v == -1 else None
 
 
 def _screener_seasonal_event(seasonal_history, today=None, curves=None, seq=None):
@@ -773,7 +1301,7 @@ def _screener_seasonal_event(seasonal_history, today=None, curves=None, seq=None
     """
     if curves is None:
         curves = _seasonal_distinct_curves(seasonal_history)
-    if not curves or len(curves) < 4:
+    if not curves or len(curves) < SEASONAL_SIGNAL_CURVES:
         return None
     seq = seq or _seasonal_gated_sequence(curves)
     today = today or date.today()
@@ -972,9 +1500,13 @@ def build_screener_summary(by_cat, seasonal_curves=None):
             seasonal_history = cc.get("seasonal_history") or []
             curves = (seasonal_curves[key] if key in seasonal_curves
                       else _seasonal_distinct_curves(seasonal_history))
-            # The gated day-of-year sequence, built once: the signal, the event and the
-            # Seasonals tab's timeline (seasonal_days) all read this one sequence.
-            seq = _seasonal_gated_sequence(curves) if curves and len(curves) >= 4 else None
+            # The gated day-of-year sequence (_seasonal_gated_sequence), built once: the signal, the
+            # event and the Seasonals tab's timeline (seasonal_days) all read this one sequence.
+            seq = weak = None
+            if curves and len(curves) >= SEASONAL_MIN_CURVES:
+                seasons = _seasonal_seasons(curves)
+                seq = _seasonal_strong_seasons(seasons, curves)
+                weak = _seasonal_weak_seasons(seasons, seq, curves)
             # Latest settled bar of this market — the reference the structure signal
             # measures the calendar spread's lag against (see _screener_structure_signal).
             history = cc.get("history") or []
@@ -1019,6 +1551,10 @@ def build_screener_summary(by_cat, seasonal_curves=None):
                 # The same sequence, one char per day-of-year: what the Seasonals tab's
                 # "Upcoming seasonal windows" timeline draws. None = no usable seasonal.
                 "seasonal_days": _seasonal_days_string(seq) if seq else None,
+                # The weak seasons, drawn hatched, and the one running today. Never a signal: the
+                # score reads `seasonal`, which is neutral on these days.
+                "seasonal_days_weak": _seasonal_days_string(weak) if weak else None,
+                "seasonal_weak": _seasonal_weak_today(weak),
             }
             row["score"] = screener_score(row)
             out.append(row)
@@ -1049,7 +1585,7 @@ def _three_three_seasonal_sequence(mk, curves=None):
     if curves is None:
         curves = _seasonal_distinct_curves(
             (mk.get("continuous_contract") or {}).get("seasonal_history"))
-    if not curves or len(curves) < 4:
+    if not curves or len(curves) < SEASONAL_SIGNAL_CURVES:
         return None
     return _seasonal_gated_sequence(curves)
 

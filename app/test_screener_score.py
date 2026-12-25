@@ -4,6 +4,7 @@
 # hand-built seasonal curves.
 
 import unittest
+from datetime import date
 from unittest import mock
 
 import screener
@@ -115,9 +116,58 @@ class SeasonalDays(unittest.TestCase):
     def test_no_usable_seasonal_has_no_days(self):
         self.assertIsNone(self._row([])["seasonal_days"])
 
+    def test_a_weak_season_is_drawn_and_not_scored(self):
+        today = screener._screener_doy(date.today().isoformat())
+        today = 58 if today is None else today
+        for shift, weak in ((-8, "bullish"), (60, None)):          # running today / not today
+            curves = _ramp_curves(days=60, points=10.0, start=(today + 200) % 300)
+            seasons = [0] * 365
+            for off in range(16):
+                seasons[(today + shift + off) % 365] = 1
+            with self.subTest(shift=shift), \
+                    mock.patch.object(screener, "_seasonal_seasons", return_value=seasons), \
+                    mock.patch.object(screener, "_seasonal_strong_seasons", return_value=[0] * 365):
+                row = self._row(curves)
+            self.assertEqual(row["seasonal_weak"], weak)
+            self.assertEqual((row["seasonal"], row["score"]), ("neutral", 0))
+            self.assertIsNone(row["seasonal_event"])
+            self.assertEqual(set(row["seasonal_days"]), {"0"})
+            self.assertEqual(row["seasonal_days_weak"].count("+") >= 16, True)
+
+    def test_three_curves_draw_weak_seasons_and_give_no_signal(self):
+        # Bitcoin: too young for its own 15Y curve. A season running today is weak, never scored.
+        today = screener._screener_doy(date.today().isoformat())
+        today = 58 if today is None else today
+        for start in ((today - 20) % 300, 100):
+            row = self._row(_ramp_curves(start=start)[:3])
+            days = row["seasonal_days_weak"]
+            expected = {"+": "bullish", "-": "bearish"}.get(days[today])
+            with self.subTest(start=start):
+                self.assertIn("+", days)
+                self.assertEqual(set(row["seasonal_days"]), {"0"})
+                self.assertEqual(row["seasonal_weak"], expected)
+                self.assertEqual((row["seasonal"], row["score"]), ("neutral", 0))
+                self.assertIsNone(row["seasonal_event"])
+
+    def test_three_curves_name_the_weak_season_running_today(self):
+        seasons = [1] * 365
+        with mock.patch.object(screener, "_seasonal_seasons", return_value=seasons):
+            row = self._row(_ramp_curves()[:3])
+        self.assertEqual((row["seasonal_weak"], row["seasonal"]), ("bullish", "neutral"))
+
+    def test_two_curves_have_no_seasons_at_all(self):
+        row = self._row(_ramp_curves()[:2])
+        self.assertIsNone(row["seasonal_days"])
+        self.assertIsNone(row["seasonal_days_weak"])
+
+    def test_no_usable_seasonal_has_no_weak_one(self):
+        row = self._row([])
+        self.assertIsNone(row["seasonal_days_weak"])
+        self.assertIsNone(row["seasonal_weak"])
+
     def test_the_sequence_is_built_once_per_market(self):
-        with mock.patch.object(screener, "_seasonal_gated_sequence",
-                               wraps=screener._seasonal_gated_sequence) as built:
+        with mock.patch.object(screener, "_seasonal_seasons",
+                               wraps=screener._seasonal_seasons) as built:
             self._row(_ramp_curves())
         self.assertEqual(built.call_count, 1)
 

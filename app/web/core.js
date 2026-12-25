@@ -4,8 +4,8 @@
 // start.py regenerates an incomplete one on the next launch). This dereference is the
 // first line of the first module, so a broken file threw here — before INDEX, before
 // every module below, before boot.js. Nothing was left to lift the cold-start splash,
-// so it hung on the 60s inline net in index.html and then uncovered a blank, dead page:
-// the "it won't start any more" a user reports. Files written by older versions are
+// so it hung on the 60s inline net in index.html and then uncovered a blank, dead page,
+// on every start from then on. Files written by older versions are
 // still out there, so keep the page alive long enough to say what to do about it.
 if (!window.__CONFIG__ || !window.__CONFIG__.index) {
   window.__CONFIG_BROKEN = true;   // boot.js reads this and holds the splash on the message
@@ -180,7 +180,7 @@ function candleLinePath(pts) {
 // ── COT bar layout: ONE definition, used by every surface that draws the COT pane ──
 // Every bar stands on its report's collection date — the CFTC's "as of" day, the same
 // `date` the OI pane puts its point on — so a bar and the OI point of the same report are
-// always one above the other (operator requirement, 2026-12-19).
+// always one above the other.
 //
 // Until then the interior bars were spread evenly between the first and the last (2026-09-01:
 // weekly reports land 4, 5 or 6 candles apart, and the uneven gaps read as a ragged comb).
@@ -1185,7 +1185,7 @@ function contractDrawScope(marketKey, symbol) {
   return marketKey + '@' + (symbol || 'continuous');
 }
 
-// Drawings of an EXPIRED contract are deleted (operator request 2026-11-08): neither tab can draw
+// Drawings of an EXPIRED contract are deleted: neither tab can draw
 // a contract again once its last trading day has passed, so they could only pile up unseen. The
 // expiry is the board's own (`contract.expiry`, the generator's compute_expiry) and has to be
 // remembered while the contract is still listed: an expired contract drops out of

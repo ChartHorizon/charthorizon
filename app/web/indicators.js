@@ -267,7 +267,7 @@ function computeIndicator(ind, bars) {
 //
 // Not a bar indicator — it reads the market's CFTC Open Interest, the very series the OI
 // pane draws, and answers "where does OI usually stand at this point of the year". ONE line, the
-// 5-year average (operator decision 2026-09-18) — not the Seasonals tab's 5/10/15/Max fan.
+// 5-year average — not the Seasonals tab's 5/10/15/Max fan.
 //
 // A SEASONAL FACTOR, not an indexed path: every report is divided by the market's own level
 // AROUND that report — a centered one-year mean — which leaves a ratio near 1.0 carrying only the

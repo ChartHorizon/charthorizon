@@ -171,6 +171,10 @@ MONTH_NAMES = {
 #  COMMODITY CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────
 #  contract_months = actually tradable delivery months (real exchange cycles)
+#  yf_seasonal     = the spot series the seasonal curves are averaged from, for a market whose
+#                    future is too young at Yahoo (the Russell's since 2017, its index since 1987).
+#                    Prices, contracts, volume and the signals beside it stay the future's.
+#  seasonal_label  = that series in words, named under the Seasonals chart
 # ─────────────────────────────────────────────────────────────────────
 COMMODITIES = {
     "wti_crude": {
@@ -501,6 +505,8 @@ COMMODITIES = {
         "contract_months": [3, 6, 9, 12],  # H M U Z
         "cftc_code": "239742",
         "yf_continuous": "RTY=F",
+        "yf_seasonal": "^RUT",
+        "seasonal_label": "Russell 2000 cash index",
     },
     # ── Currencies ──
     "usdx": {
@@ -677,6 +683,8 @@ COMMODITIES = {
         "contract_months": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         "cftc_code": "133741",
         "yf_continuous": "BTC=F",
+        "yf_seasonal": "BTC-USD",
+        "seasonal_label": "Bitcoin spot price",
     },
     "ethereum": {
         "display_name": "Ethereum",
@@ -690,6 +698,8 @@ COMMODITIES = {
         "contract_months": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         "cftc_code": "146021",
         "yf_continuous": "ETH=F",
+        "yf_seasonal": "ETH-USD",
+        "seasonal_label": "Ether spot price",
     },
 }
 

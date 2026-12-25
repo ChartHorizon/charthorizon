@@ -11,7 +11,7 @@
 #   - the request is a bare GET of a static file — no query string, no cookie, no ID, and
 #     neither the running version nor the OS (the User-Agent is just "ChartHorizon"). The
 #     comparison happens HERE, after the answer has arrived;
-#   - nothing is asked until the user says so (operator decision 2026-11-08): the automatic
+#   - nothing is asked until the user says so: the automatic
 #     daily check is OFF on a fresh installation and has to be switched on in Settings →
 #     About, and "Check now" there asks once, on the click, without switching it on;
 #   - switched on, it asks at most once a day (CHECK_INTERVAL_SECONDS), and only when an open

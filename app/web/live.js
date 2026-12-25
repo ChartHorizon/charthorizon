@@ -239,7 +239,7 @@ async function _liveTickActive() {
   // screen was painted before this live session and may not show a quote that is ALREADY cached
   // or that just landed via the prewarm path — in which case the price is UNCHANGED and the
   // `changed` guard below would wrongly skip the repaint, stranding the front without its live
-  // candle until the next price move (the bug behind "switch to continuous to make it update").
+  // candle until the next price move.
   // Force exactly one repaint so the on-screen chart catches up with liveQuotes.
   const force = _liveForceRepaint;
   _liveForceRepaint = false;

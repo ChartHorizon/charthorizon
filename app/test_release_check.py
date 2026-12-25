@@ -1,9 +1,8 @@
 # ── test_release_check.py ── packaging/release_check.py must refuse what it exists to refuse.
 #
-# Every macOS installer up to 1.3.8 carried the build machine's home directory, in pip's
-# RECORD files. The check runs in all three build scripts, before PyInstaller and again on the
-# frozen bundle; here it runs on small trees built for the purpose. The frozen-module half
-# needs a real bundle and is exercised by every build.
+# The check runs in all three build scripts, before PyInstaller and again on the frozen bundle;
+# here it runs on small trees built for the purpose. The frozen-module half needs a real bundle
+# and is exercised by every build.
 # Run from app/:  python3 -m unittest test_release_check -v
 
 from __future__ import annotations

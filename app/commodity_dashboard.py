@@ -441,7 +441,7 @@ def _gather_one_market(key, cfg, cot_all, count, cached=None, written=None, now_
     print(f"→ {cfg['display_name']}")
     contracts = select_yfinance_contracts(cfg, count=count)
     chart_symbol, chart_history = fetch_price_chart_history(cfg)
-    if _should_refresh_seasonal(key):
+    if _should_refresh_seasonal(key, symbol=cfg.get("yf_seasonal")):
         seasonal_history = fetch_seasonal_price_history(cfg, chart_history)
     else:
         seasonal_history = []  # reuse the cached seasonal history (refreshed yearly)
@@ -483,7 +483,8 @@ def _first_pass_market(key, cfg, cot_all, count, front):
     nothing stored, i.e. a first run, or a new calendar year); otherwise the entry carries
     none and generate_html keeps the stored one, exactly as phase 2 does. When it is fetched,
     it is asked for BEFORE the 20-year chart, so _cached_superset cuts the chart out of it
-    instead of requesting it separately. The chain is read offline: only
+    instead of requesting it separately (a market with `yf_seasonal` asks for both: they are
+    two series). The chain is read offline: only
     lead and next are priced, the other rows stay `available: False` ("–"). The spread is
     left empty for phase 2 to fill: with only lead and next fetched, it cannot see the
     predecessor and would show the current pair starting long before the real roll. The
@@ -498,7 +499,7 @@ def _first_pass_market(key, cfg, cot_all, count, front):
     snapshot = _yf_client.cache_snapshot()
     cfg["_key"] = key  # lets build_contract_list find the spec/expiry rule
     seasonal_history = (fetch_seasonal_price_history(cfg, None)
-                        if _should_refresh_seasonal(key) else [])
+                        if _should_refresh_seasonal(key, symbol=cfg.get("yf_seasonal")) else [])
     chart_symbol, chart_history = fetch_price_chart_history(cfg)
     # Cleaned as the complete run cleans it (fetch_yfinance_liquid_continuous_history): a
     # spike-and-revert print the complete board drops must not open the dashboard. The USD
@@ -860,6 +861,13 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
 
         fresh_seasonal_history = list(fresh_continuous.get("seasonal_history") or [])
         previous_seasonal_history = list(previous_continuous.get("seasonal_history") or [])
+        # Which spot series the seasonal history is (market_config yf_seasonal), None for the
+        # future's own. A fetch for such a market brings the spot series or nothing; a stored
+        # history keeps the name it was stored under, and one of another series is no yardstick
+        # for a fresh fetch, however long it is.
+        seasonal_symbol = previous_continuous.get("seasonal_symbol")
+        if fresh_seasonal_history and seasonal_symbol != cfg.get("yf_seasonal"):
+            seasonal_symbol, previous_seasonal_history = cfg.get("yf_seasonal"), []
         if fresh_seasonal_history:
             seasonal_choice = _choose_fresh_or_previous_series(
                 fresh_seasonal_history,
@@ -893,14 +901,19 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
                 or continuous.get("history")
                 or []
             )
+        if seasonal_symbol:
+            continuous["seasonal_symbol"] = seasonal_symbol
+            continuous["seasonal_label"] = cfg.get("seasonal_label") or seasonal_symbol
         # Mark the bars where the native =F switched contract, so every seasonal curve — screener,
         # 3/3 log, Seasonals tab, card export — takes the same roll gaps out (mark_seasonal_roll_days).
         # Recomputed on every refresh, since the history itself is re-fetched once a year. Copies:
         # the price history this may fall back to is never touched. A failure leaves the history
-        # unmarked, i.e. raw closes as before — never a lost refresh.
+        # unmarked, i.e. raw closes as before — never a lost refresh. A spot series has no
+        # contracts and no roll gaps to look for.
         try:
-            continuous["seasonal_history"] = mark_seasonal_roll_days(
-                key, cfg, continuous.get("seasonal_history") or [])
+            if not seasonal_symbol:
+                continuous["seasonal_history"] = mark_seasonal_roll_days(
+                    key, cfg, continuous.get("seasonal_history") or [])
         except Exception as exc:
             print(f"   ⚠  {cfg['display_name']}: seasonal roll days not marked ({exc})")
         existing_volume_series = previous_continuous.get("total_volume_series") or []

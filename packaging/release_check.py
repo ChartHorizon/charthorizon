@@ -8,8 +8,8 @@ All three build scripts call both. Three things are looked for:
 
   identity  the build machine's home directory, account and host name, and the git name and
             email configured on it. Read from the machine, never written down here. Searched in
-            EVERY file of the bundle, libraries included: pip's RECORD files carried the home
-            directory into every macOS build up to 1.3.8.
+            EVERY file of the bundle, libraries included: pip, for one, writes absolute paths
+            into its RECORD files.
   secrets   token and private-key shapes, in the app's own files.
   words     an optional private list (tools/private-words.txt, one regular expression per
             line), in the app's own files. tools/ is not published and not copied to the other

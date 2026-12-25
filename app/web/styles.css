@@ -370,6 +370,9 @@ body.card-mode .support-link { display:none; }   /* never in card exports */
 .sig-bull::before { content:"\25B2"; font-size:0.62em; opacity:0.85; }
 .sig-bear::before { content:"\25BC"; font-size:0.62em; opacity:0.85; }
 .sig-na { color:var(--muted); background:transparent; border:1px dashed var(--border2); font-weight:500; }
+/* a weak season: hatched like its bar on the Seasonals tab, and it says so */
+.sig-weak { white-space:nowrap; padding:3px 7px; border-style:dashed; background:repeating-linear-gradient(135deg, var(--up-soft) 0 2px, transparent 2px 6px); }
+.sig-weak.sig-bear { background:repeating-linear-gradient(45deg, var(--down-soft) 0 2px, transparent 2px 6px); }
 /* term structure speaks premium/discount — a different axis: outline tag, no arrow */
 .sig-structure .sig { background:transparent; }
 .sig-structure .sig::before { content:none; }
@@ -1184,6 +1187,7 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .seasonal-path-season { font-weight:600; }
 .seasonal-path-season.bull { color:var(--up-text); }
 .seasonal-path-season.bear { color:var(--down-text); }
+.seasonal-path-weak { color:var(--muted); }
 .seasonals-empty {
   min-height:360px; display:flex; align-items:center; justify-content:center;
   color:var(--muted); font-size:0.8125rem;
@@ -1213,9 +1217,15 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .sw-row.selected .sw-label { font-weight:700; fill:var(--accent-text); }
 .sw-bar.bull { fill:var(--up); }
 .sw-bar.bear { fill:var(--down); }
+/* A weak season is an outline with diagonals, so it differs from a strong one without its colour. */
+.sw-bar.weak { fill:var(--chart-bg); stroke-width:1; }
+.sw-bar.weak.bull, .sw-hatch.bull { stroke:var(--up); }
+.sw-bar.weak.bear, .sw-hatch.bear { stroke:var(--down); }
+.sw-hatch { fill:none; stroke-width:1; pointer-events:none; }
 /* Black, not white: on the four bar colours it measures 5.1-9.9:1, white only 2.1-4.1:1. */
 .sw-bar-text { fill:#000; font-size:11px; font-weight:600; pointer-events:none; paint-order:stroke; stroke:var(--up); stroke-width:3px; stroke-linejoin:round; }
-.sw-bar-text.bear { stroke:var(--down); }   /* a halo in the bar's own colour: the Today line ends at the letters */
+.sw-bar-text.weak { fill:var(--text); stroke:var(--chart-bg); stroke-width:4px; }
+.sw-bar-text.bear:not(.weak) { stroke:var(--down); }   /* a halo in the bar's own colour: the Today line ends at the letters */
 .seasonal-windows-foot {
   display:flex; align-items:center; flex-wrap:wrap; gap:0.4rem; margin-top:0.6rem;
   font-size:0.6875rem; color:var(--muted);
@@ -1224,6 +1234,7 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .sw-key:first-child { margin-left:0; }
 .sw-key.bull { background:var(--up); }
 .sw-key.bear { background:var(--down); }
+.sw-key.weak { border:1px solid var(--muted); background:repeating-linear-gradient(135deg, var(--muted) 0 1px, transparent 1px 4px); }
 .sw-foot-note { margin-left:auto; }
 .smt-wrap { padding: 1.1rem 2rem 3rem; }
 .smt-wrap .screener-head { margin-bottom: 0.6rem; }   /* full width for the charts, the other pages' gutter */

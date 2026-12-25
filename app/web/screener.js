@@ -157,6 +157,17 @@ function sigBadge(v) {
   if (v === 'neutral') return `<span class="sig sig-na">${labels[v]}</span>`;
   return '<span class="sig sig-na">–</span>';
 }
+// A weak season is named with its direction, and scores as the neutral signal it is.
+const SEASONAL_WEAK_TITLE = 'This market goes that way about as often in any other weeks, it barely moves, or its history is short. Not counted in the setup score.';
+function weakSeason(r) {
+  if (!weakSeasonsShown()) return null;   // switched off on the Seasonals tab
+  return r.seasonal === 'neutral' && (r.seasonal_weak === 'bullish' || r.seasonal_weak === 'bearish') ? r.seasonal_weak : null;
+}
+function seasonalBadge(r) {
+  const weak = weakSeason(r);
+  if (!weak) return sigBadge(r.seasonal);
+  return `<span class="sig sig-weak ${weak === 'bullish' ? 'sig-bull' : 'sig-bear'}" title="${SEASONAL_WEAK_TITLE}">${weak === 'bullish' ? 'Bullish' : 'Bearish'} (weak)</span>`;
+}
 
 // The Setup column reads the generator's signed `score` (screener_score, -3…+3), never a recount:
 // |score| 3 is a full setup, 2 is two signals aligned with the third neutral, and a 2-against-1
@@ -316,7 +327,8 @@ function renderScreener() {
       return (pa - pb) * dir;
     }
     if (col === 'seasonal' || col === 'cot_hedge' || col === 'structure') {
-      return (sigRank(a[col]) - sigRank(b[col])) * dir;
+      const rank = r => sigRank(r[col]) + (col !== 'seasonal' ? 0 : { bullish: 0.5, bearish: -0.5 }[weakSeason(r)] || 0);
+      return (rank(a) - rank(b)) * dir;
     }
     return 0;
   };
@@ -344,7 +356,7 @@ function renderScreener() {
         ${starCell(r)}
         <td><span class="screener-name">${esc(r.display_name || r.key)}</span>${catTag}</td>
         <td>${setupBadge(r)}</td>
-        <td>${sigBadge(r.seasonal)}</td>
+        <td>${seasonalBadge(r)}</td>
         <td>${sigBadge(r.cot_hedge)}</td>
         <td class="sig-structure">${sigBadge(r.structure)}</td>
         <td class="num">${q ? `<span title="${esc(q.contract)}, settled">${fmtNum(q.close, q.decimals)}</span>` : '<span class="na">–</span>'}</td>

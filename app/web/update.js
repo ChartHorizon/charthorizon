@@ -5,7 +5,7 @@
 // no version, no OS, no ID. The comparison happens on this machine. That is what keeps
 // "your data never leaves your machine" true.
 //
-// Nothing is asked until the user says so (operator decision 2026-11-08). The card has two
+// Nothing is asked until the user says so. The card has two
 // controls, each with its own hint:
 //   - "Check automatically" — a switch, OFF on a fresh installation. Switched on, the server
 //     asks at most once a day, and the notice appears when a newer version is out.

@@ -112,6 +112,12 @@ class BuildPeriodsTests(unittest.TestCase):
         mk["continuous_contract"]["seasonal_history"] = _seasonal_history(years=3)
         self.assertEqual(screener.build_three_three_periods(mk), [])
 
+    def test_no_periods_from_weak_seasons(self):
+        # Three curves (bitcoin's spot, 12 years): the season is drawn, and it is no signal.
+        mk = _bearish_market(_drop_window_dates())
+        mk["continuous_contract"]["seasonal_history"] = _seasonal_history(years=12)
+        self.assertEqual(screener.build_three_three_periods(mk), [])
+
 
 # ── the merge (what keeps history the spread window no longer reaches) ─────────
 

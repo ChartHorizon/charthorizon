@@ -148,13 +148,27 @@ def _wave(phase, amp=5.0, drift=0.0):
 
 
 class GatedSequenceTest(unittest.TestCase):
-    """_seasonal_gated_sequence is the per-day vote of _seasonal_aggregate_dir, gated."""
+    """_seasonal_seasons is the per-day vote of _seasonal_aggregate_dir, gated."""
 
     def _per_day(self, curves):
         raw = [screener._seasonal_aggregate_dir(curves, d) for d in range(365)]
-        return screener._seasonal_season_edges(screener._seasonal_smear(
-            screener._seasonal_drop_minor_seasons(screener._seasonal_bridge_pauses(
-                screener._seasonal_confirmed_votes(raw)), curves)), curves)
+        conf = screener._seasonal_bridge_pauses(screener._seasonal_confirmed_votes(raw))
+        edged = screener._seasonal_season_edges(screener._seasonal_smear(
+            screener._seasonal_drop_short_seasons(conf)), curves)
+        seasons = screener._seasonal_drop_unreliable_seasons(edged, curves)
+        near = [screener._seasonal_aggregate_dir(
+            curves, d, half=screener.SEASONAL_BRIEF_HALF_WINDOW_DAYS) for d in range(365)]
+        for votes in (raw, near):
+            brief = screener._seasonal_bridge_pauses(
+                screener._seasonal_confirmed_votes(votes, screener.SEASONAL_MIN_BRIEF_VOTES))
+            seasons = screener._seasonal_add_brief_seasons(seasons, brief, curves)
+        half = [m and {v: x * screener.SEASONAL_WEAK_VOTE_SHARE for v, x in m.items()}
+                for m in map(screener._seasonal_min_move, curves)]
+        faint = screener._seasonal_bridge_pauses(screener._seasonal_confirmed_votes(
+            [screener._seasonal_aggregate_dir(curves, d, half) for d in range(365)],
+            screener.SEASONAL_MIN_BRIEF_VOTES))
+        return screener._seasonal_join_seasons(
+            screener._seasonal_join_seasons(seasons, conf, curves), faint, curves)
 
     def test_the_sequence_is_the_per_day_vote(self):
         cases = {
@@ -162,12 +176,12 @@ class GatedSequenceTest(unittest.TestCase):
             "waves out of step": [_wave(0), _wave(8), _wave(16), _wave(120)],
             "trending into the year end": [_wave(0, drift=8), _wave(5, drift=6),
                                            _wave(9, drift=9), _wave(3, drift=7)],
-            "one curve too flat to vote": [_wave(0), _wave(4), _wave(8), _wave(0, amp=0.2)],
+            "one curve without a move": [_wave(0), _wave(4), _wave(8), _wave(0, amp=0)],
         }
         for name, curves in cases.items():
             with self.subTest(name):
                 self.assertEqual(len(curves), 4)
-                seq = screener._seasonal_gated_sequence(curves)
+                seq = screener._seasonal_seasons(curves)
                 self.assertEqual(seq, self._per_day(curves))
                 self.assertTrue(any(seq))            # every case has a season to compare
 
