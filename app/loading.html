@@ -35,7 +35,7 @@
         }
         if(!p || !el || p.state !== 'running') return;
         var n = p.fronts_total, d = p.fronts_done || 0;
-        if(p.phase === 'fronts' && n && d < n) el.textContent = 'Front months ' + d + '/' + n;
+        if(p.phase === 'fronts' && n && d < n) el.textContent = 'Loading prices, ' + d + ' of ' + n;
         else if((p.phase === 'fronts' && n) || p.phase === 'rest') el.textContent = 'Building your board…';
       }).catch(function(){});
     }, 1000);

@@ -144,7 +144,7 @@ function renderSettingsUpdates() {
   const st = _updateState;
   const auto = !!(st && st.auto);
   host.innerHTML =
-    '<div class="set-card-h"><div class="set-card-title">Updates</div>'
+    '<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Updates</div>'
       + '<div class="set-card-sub">Is a newer ChartHorizon out?</div></div>'
     + `<div class="set-update${st && st.newer ? ' set-update-new' : ''}" aria-live="polite">${_updateStatusLine(st)}</div>`
     + '<label class="set-checkrow">'

@@ -122,6 +122,7 @@ async function selectCurveContract(index, fallbackToContinuous = false) {
   // active when a contract is selected, drop to 12M so the header doesn't claim
   // "5 Years" over a few months of bars.
   if (chartState.range === '5y') chartState.range = '12m';
+  chartState._contractBefore5y = false;
   renderTable(cfg);
 
   if (!(contract.chart_history || []).length) {
@@ -154,10 +155,42 @@ async function selectCurveContract(index, fallbackToContinuous = false) {
   if (typeof restartLiveLayer === 'function') restartLiveLayer();
 }
 
+// The curve itself above its table: the settle of every priced month by expiry. Rising to the right
+// is contango, falling is backwardation, which the column of numbers left to mental arithmetic.
+function renderCurveLine(cfg, frontIdx) {
+  const host = document.getElementById('curveLine');
+  if (!host) return;
+  const pts = (cfg.contracts || []).map((c, i) => ({ c, i, t: Date.parse(c.expiry), v: Number(c.last) }))
+    .filter(p => p.c.last !== null && Number.isFinite(p.v) && Number.isFinite(p.t)).sort((a, b) => a.t - b.t);
+  host.hidden = pts.length < 3;
+  if (host.hidden) { host.innerHTML = ''; return; }
+  const dec = cfg.tick_decimals;
+  const W = Math.max(320, Math.floor(host.clientWidth || host.parentElement.clientWidth || 880)), H = 132;
+  const padL = 34, padR = 66, padT = 16, padB = 26;
+  const lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v)), span = (hi - lo) || 1;
+  const x = p => padL + (p.t - pts[0].t) / ((pts[pts.length - 1].t - pts[0].t) || 1) * (W - padL - padR);
+  const y = v => padT + (1 - (v - lo) / span) * (H - padT - padB);
+  const txt = (tx, ty, anchor, s, extra = '') => `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="10" text-anchor="${anchor}" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${extra}>${esc(s)}</text>`;
+  let lastX = -1e9;
+  const labels = pts.map(p => {
+    if (x(p) - lastX < 58) return '';
+    lastX = x(p);
+    return txt(x(p), H - 8, 'middle', p.c.contract_symbol || '', p.i === frontIdx ? ' font-weight="700"' : '');
+  }).join('');
+  const first = pts[0], last = pts[pts.length - 1];
+  const label = `Forward curve of ${cfg.display_name}: ${pts.length} months, ${fmtNum(first.v, dec)} in ${first.c.contract_symbol} to ${fmtNum(last.v, dec)} in ${last.c.contract_symbol}`;
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">
+    ${[hi, lo].map(v => `<line x1="${padL}" y1="${y(v).toFixed(1)}" x2="${W - padR}" y2="${y(v).toFixed(1)}" stroke="${CHART_THEME.axis}" stroke-dasharray="2,4" opacity="0.7"/>` + txt(W - 8, y(v) + 3, 'end', fmtNum(v, dec))).join('')}
+    <path d="${pts.map((p, i) => (i ? 'L' : 'M') + x(p).toFixed(1) + ',' + y(p.v).toFixed(1)).join(' ')}" fill="none" stroke="${CHART_THEME.oi}" stroke-width="1.6" stroke-linejoin="round"/>
+    ${pts.map(p => `<circle cx="${x(p).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${p.i === frontIdx ? 4.5 : 2.6}" fill="${p.i === frontIdx ? 'var(--accent)' : CHART_THEME.oi}"><title>${esc(`${p.c.contract_symbol}: ${fmtNum(p.v, dec)}${p.i === frontIdx ? ' (front month)' : ''}`)}</title></circle>`).join('')}
+    ${labels}</svg>`;
+}
+
 function renderTable(cfg) {
   const dec = cfg.tick_decimals;
   // FRONT badge marks the lead (highest-volume) contract, not row 0 — see frontContractIndex.
   const frontIdx = frontContractIndex(cfg.contracts);
+  renderCurveLine(cfg, frontIdx);
   const body = document.getElementById('curveBody');
   const restoreFocus = keepFocusIn(body);   // a row picked with Enter is replaced by this render
   body.innerHTML = cfg.contracts.map((c,i) => {
@@ -242,10 +275,11 @@ async function switchCommodity(key) {
   chartState.chartMode = 'continuous';
   chartState.contractSymbol = null;
   chartState.contractLabel = null;
+  chartState._contractBefore5y = false;
   const continuous = getContinuousContract(cfg);
   const chartSymbol = continuous.yf_symbol || continuous.tv_symbol || 'Continuous';
   document.getElementById('chartSym').textContent = chartSymbol + ' · ' + chartDisplayMode(continuous) + ' · ' + cfg.unit + ' · ' + cfg.currency;
-  document.getElementById('tableTitle').textContent = cfg.display_name + ' – Forward Curve';
+  document.getElementById('tableTitle').textContent = cfg.display_name + ' forward curve';
   document.getElementById('tableSub').textContent = 'Individual futures by delivery and expiration month · Click a row to show that contract in the main chart';
   chartState.key = key;
   renderSpecs(cfg);
@@ -254,7 +288,15 @@ async function switchCommodity(key) {
   // FRONT-badged). Falls back to the continuous series if its history can't be fetched
   // (e.g. no local API server).
   const frontIdx = frontContractIndex(cfg.contracts);
-  if (frontIdx >= 0) {
+  if (frontIdx >= 0 && chartState.range === '5y' && !_isCardMode()) {
+    // On 5Y the range is the pick: the new market opens on it too, on the continuous series, and
+    // its front month returns with the next shorter range (as after a click on 5Y).
+    chartState.contractSymbol = cfg.contracts[frontIdx].yf_symbol;
+    chartState.contractLabel = cfg.contracts[frontIdx].contract_symbol || cfg.contracts[frontIdx].yf_symbol;
+    chartState._contractBefore5y = true;
+    loadChart(cfg);
+    renderTable(cfg);
+  } else if (frontIdx >= 0) {
     const front = cfg.contracts[frontIdx];
     if ((front.chart_history || []).length) {
       // Front history already cached → render the front month immediately.
@@ -294,9 +336,9 @@ async function switchCommodity(key) {
 // split among three signals, not a setup one signal short, and is not listed.
 // One line above the chart. Until 2026-09-12 this was a two-column board under the contract
 // specs, the last thing on the page anyone reached. Reads the shared screenerData; on-screen only,
-// never rendered in card-mode (so content-bot PNGs are unchanged). FX currencies have their own
-// board on the Forex tab and are left out here, so the two do not overlap.
-const FUTURES_HEAT_EXCLUDE_CATEGORY = 'Currencies';
+// never rendered in card-mode (so content-bot PNGs are unchanged). Currency futures are listed
+// like every other market: the Forex tab scores pairs and never says that a currency is at 3/3,
+// so leaving them out here hid the setup from both tabs.
 
 function futuresHeatTitle(r, setup) {
   const sig = SIG_KEYS.map(k => `${SIG_LABEL[k]} ${k === 'structure' ? (r.structure || 'neutral') : (r[k] || 'neutral')}`).join(' · ');
@@ -310,25 +352,31 @@ function futuresSetupChip(item) {
 }
 
 // The market's three signals beside its name in the chart head: one dot per signal, in SIG_KEYS
-// order, and the setup they add up to. Read off screener.json through screenerSetup() like the
-// 3/3 strip above the chart, so the two cannot disagree; a click opens the market's Screener row.
+// order, and the setup they add up to. The verdict is the generator's score (setupScore), exactly
+// as in the Screener's Setup column: 2/3 means two agree and the third is NEUTRAL. Counting the
+// aligned signals here instead called a two-against-one market "2/3" on 12 of 39 markets that the
+// Screener shows without a setup. A click opens the market's Screener row, where the key is.
 // Futures and the Charts tab share one selected market, so both slots follow it.
 function renderChartSetup(slotId, key) {
   const el = document.getElementById(slotId);
   if (!el) return;
   const r = (Array.isArray(screenerData) && key) ? screenerData.find(x => x && x.key === key) : null;
   if (!r) { el.innerHTML = ''; return; }
-  const setup = screenerSetup(r);
+  const score = setupScore(r), n = Math.abs(score);
+  const up = screenerAlignedCount(r, 'bullish'), down = screenerAlignedCount(r, 'bearish');
+  // Shape as well as colour: an arrow for the side a signal is on, a dash for neutral.
   const dots = SIG_KEYS.map(k => {
     const d = sigMatches(k, r[k], 'bullish') ? 'up' : sigMatches(k, r[k], 'bearish') ? 'down' : 'off';
-    return `<i class="cs-dot ${d}"></i>`;
+    return `<i class="cs-sig ${d}">${d === 'up' ? '▲' : d === 'down' ? '▼' : '–'}</i>`;
   }).join('');
   const sigText = SIG_KEYS.map(k => `${SIG_LABEL[k]} ${r[k] || 'neutral'}`).join(' · ');
-  const cls = setup ? (setup.dir === 'bullish' ? 'bull' : 'bear') : 'none';
-  const label = setup ? `${setup.count}/3 ${setup.dir === 'bullish' ? '▲' : '▼'}` : 'No setup';
-  const said = setup ? `${setup.count} of 3 signals ${setup.dir}` : 'no setup, fewer than 2 signals agree';
-  const full = `${r.display_name}: ${said} (${sigText}). Opens the Screener.`;
-  el.innerHTML = `<button type="button" class="chart-setup ${cls}" onclick="openScreenerMarket('${r.key}')" title="${esc(full)}" aria-label="${esc(full)}">`
+  const cls = n >= 2 ? (score > 0 ? 'bull' : 'bear') : 'none';
+  const label = n >= 2 ? `${n}/3 ${score > 0 ? 'bullish' : 'bearish'}` : (up && down ? 'Mixed' : 'No setup');
+  const said = n === 3 ? `all three signals ${score > 0 ? 'bullish' : 'bearish'}`
+    : n === 2 ? `two signals ${score > 0 ? 'bullish' : 'bearish'}, one neutral`
+    : up && down ? 'signals disagree, no setup' : 'no setup, fewer than two signals agree';
+  const full = `${r.display_name}: ${said} (${sigText}). Opens its Screener row.`;
+  el.innerHTML = `<button type="button" class="chart-setup ${cls}" onclick="openScreenerRow('${r.key}')" title="${esc(full)}" aria-label="${esc(full)}">`
     + `<span class="cs-dots" aria-hidden="true">${dots}</span>${label}</button>`;
 }
 
@@ -339,10 +387,10 @@ function renderFuturesHeat() {
   // when the chart heads' setup badges can change too.
   renderChartSetup('chartSetup', currentKey);
   renderChartSetup('bigchartSetup', currentKey);
-  if (!Array.isArray(screenerData) || !screenerData.length) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!Array.isArray(screenerData) || !screenerData.length) { el.hidden = true; el.innerHTML = ''; refitOverviewChart(); return; }
 
   const setups = screenerData
-    .filter(r => r && r.category !== FUTURES_HEAT_EXCLUDE_CATEGORY)
+    .filter(Boolean)
     .map(r => ({ row: r, setup: screenerSetup(r) }))
     .filter(item => item.setup && item.setup.count === 3);
   const byName = (a, b) => a.row.display_name.localeCompare(b.row.display_name);
@@ -352,5 +400,6 @@ function renderFuturesHeat() {
   el.hidden = false;
   el.innerHTML = '<span class="setup-strip-label">Futures at 3/3</span>'
     + ([...bullish, ...bearish].map(futuresSetupChip).join('') || '<span class="setup-strip-empty">None today</span>')
-    + '<span class="setup-strip-note">All three signals agree · currencies on the Forex tab</span>';
+    + '<span class="setup-strip-note">All three signals agree</span>';
+  refitOverviewChart();   // the strip sits above the chart: appearing or wrapping, it moves the chart down
 }

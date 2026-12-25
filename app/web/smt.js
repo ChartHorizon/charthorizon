@@ -173,7 +173,7 @@ function renderSmtControls() {
       .map(([a, b, c]) => {
         const active = (a === smtState.a && b === smtState.b && c === smtState.c) ? ' active' : '';
         const label = `${smtShort(a)} / ${smtShort(b)} / ${smtShort(c)}`;
-        return `<button class="smt-chip${active}" type="button" onclick="setSmtPreset('${a}','${b}','${c}')">${esc(label)}</button>`;
+        return `<button class="smt-chip${active}" type="button" aria-pressed="${active ? 'true' : 'false'}" onclick="setSmtPreset('${a}','${b}','${c}')">${esc(label)}</button>`;
       }).join('');
   }
   const selA = document.getElementById('smtSelA');
@@ -230,6 +230,14 @@ function toggleSmtDraw() {
   renderSmtControls();
   const host = document.getElementById('smtCharts');
   if (host) host.classList.toggle('smt-drawing', smtDraw);
+}
+// Clear lines has something to clear only while a line is on screen.
+function syncSmtClear() {
+  const btn = document.getElementById('smtClearBtn');
+  if (!btn) return;
+  const any = [smtState.a, smtState.b, smtState.c].some(k => smtLinesFor(smtDrawScope(k)).length);
+  btn.disabled = !any;
+  btn.title = any ? '' : 'No trend lines on these charts';
 }
 // The lines on the charts on screen, i.e. of the contracts drawn. No question first: the notice
 // carries an Undo, which puts them back beside any line drawn in the meantime.
@@ -362,6 +370,12 @@ function smtFmtPrice(p) {
   const dp = a >= 1000 ? 0 : a >= 100 ? 1 : a >= 1 ? 2 : 4;
   return p.toFixed(dp);
 }
+// The axis labels take ONE precision, the one their step needs: chosen per value, silver's axis
+// read 120.0 / 100.0 / 80.00 / 60.00. The price tag keeps the precision of its own price.
+function smtAxisDecimals(step) {
+  for (let dp = 0; dp < 6; dp++) if (Math.abs(step - Number(step.toFixed(dp))) < step * 1e-6) return dp;
+  return 6;
+}
 
 // Candlesticks in the same visual style as the Futures-tab chart: CHART_THEME
 // bull/bear bodies + softer wicks, the light chart background, round-level price
@@ -382,7 +396,9 @@ function smtRoundLevelStep(span) {
 // empty bands into the series. The axis is the sorted UNION of all bar dates across
 // the 3 charts, so a given slot still maps to the same calendar date in every chart
 // — the synced crosshair and the (date, price)-anchored trend lines keep working.
-const SMT_PADL = 12, SMT_PADR = 58, SMT_PADT = 12, SMT_PADB = 24;
+const SMT_PADL = 12, SMT_PADR = 58, SMT_PADT = 18, SMT_PADB = 24;
+const SMT_PADB_BARE = 6;   // a chart that leaves the date axis to the last one
+const SMT_MIN_H = 100;   // the shortest chart the window fit may ask for (a 76px price pane)
 let smtAxis = null;   // { times:[ms…], idx:Map<ms,i>, n, padL, plotW, slot }
 
 function smtBuildAxis(barsList, plotW) {
@@ -422,8 +438,8 @@ function smtTimeAtX(ax, x) { return smtTimeAtFrac(ax, (x - ax.padL) / ax.slot - 
 
 function renderSmtChart(bars, opts) {
   const W = Math.max(360, Math.round(opts.width || 900));
-  const H = Math.max(160, Math.round(opts.height || 260));   // 160 = the fit floor in renderSmtCharts
-  const padL = SMT_PADL, padR = SMT_PADR, padT = SMT_PADT, padB = SMT_PADB;
+  const H = Math.max(SMT_MIN_H, Math.round(opts.height || 260));
+  const padL = SMT_PADL, padR = SMT_PADR, padT = SMT_PADT, padB = opts.dates === false ? SMT_PADB_BARE : SMT_PADB;
   const plotW = W - padL - padR, priceH = H - padT - padB;
   const ax = opts.axis || smtAxis || smtBuildAxis([bars], plotW);
   const lows = bars.map(b => Number(b.low));
@@ -460,7 +476,12 @@ function renderSmtChart(bars, opts) {
       const { fill, stroke, strokeW, wick, wickW } = candlePaint(up);
       const yH = yAt(d.h), yL = yAt(d.l);
       const bodyTop = Math.min(yAt(d.o), yAt(d.c)), bodyBot = Math.max(yAt(d.o), yAt(d.c));
-      const bodyH = Math.max(1, bodyBot - bodyTop);
+      if (bodyBot - bodyTop < 1) {   // no body to colour: one line in the text colour, as on Futures (chart.js)
+        candles += `<line x1="${d.x.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${d.x.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${wick}" stroke-width="${wickW}"/>`
+          + `<line x1="${(d.x - candleW / 2).toFixed(1)}" y1="${bodyTop.toFixed(1)}" x2="${(d.x + candleW / 2).toFixed(1)}" y2="${bodyTop.toFixed(1)}" stroke="${CHART_THEME.text}" stroke-width="1"/>`;
+        continue;
+      }
+      const bodyH = bodyBot - bodyTop;
       // Two guarded wick segments, never one high→low line: a hollow body is
       // transparent and a full-length wick would run straight through it.
       if (yH < bodyTop) candles += `<line x1="${d.x.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${d.x.toFixed(1)}" y2="${bodyTop.toFixed(1)}" stroke="${wick}" stroke-width="${wickW}"/>`;
@@ -472,17 +493,9 @@ function renderSmtChart(bars, opts) {
   // Live tick marker (display-only): pulsing hollow dot on the provisional last point.
   let liveDot = '';
   const _lb = bars[bars.length - 1];
-  if (_lb && _lb.__live) {
-    const _t = new Date(_lb.date).getTime();
-    const _i = ax.idx.get(_t);
-    if (_i !== undefined) {
-      const _x = smtXAtFrac(ax, _i).toFixed(1);
-      const _y = yAt(Number(_lb.close)).toFixed(1);
-      liveDot =
-        `<circle class="smt-live-dot" cx="${_x}" cy="${_y}" r="3" fill="none" stroke="${CHART_THEME.bull}" stroke-width="1.5">` +
-        `<animate attributeName="r" values="3;6;3" dur="1.6s" repeatCount="indefinite"/>` +
-        `<animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/></circle>`;
-    }
+  if (isFormingBar(_lb)) {
+    const _i = ax.idx.get(new Date(_lb.date).getTime());
+    if (_i !== undefined) liveDot = liveDotSvg(smtXAtFrac(ax, _i), yAt(Number(_lb.close)), 'smt-live-dot');
   }
 
   // Current-price line + price tag RIGHT-ALIGNED to the axis (parity with the Futures tab):
@@ -512,6 +525,7 @@ function renderSmtChart(bars, opts) {
   // Round-level price gridlines + right-edge price labels (Futures style)
   const step = smtRoundLevelStep(pSpan);
   const first = Math.ceil(pLo / step) * step;
+  const axisDp = smtAxisDecimals(step);
   let grid = '';
   for (let lv = first; lv <= pHi; lv += step) {
     lv = Math.round(lv / step) * step;
@@ -520,19 +534,19 @@ function renderSmtChart(bars, opts) {
     grid += `<line x1="${padL}" y1="${y}" x2="${(W - padR).toFixed(1)}" y2="${y}" stroke="${CHART_THEME.axis}" stroke-width="1" stroke-dasharray="2,4" opacity="0.78"/>`;
     // Drop the label when it collides with the current-price tag at the same height.
     // Right-aligned (text-anchor=end) so long numbers are not clipped at the border.
-    if (!(curY != null && Math.abs(+y - curY) < 9))
-      grid += `<text x="${(W - 4)}" y="${(+y + 3).toFixed(1)}" font-size="10" text-anchor="end" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${smtFmtPrice(lv)}</text>`;
+    if (!(curY != null && Math.abs(+y - curY) < 13))
+      grid += `<text x="${(W - 4)}" y="${(+y + 3).toFixed(1)}" font-size="10" text-anchor="end" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${lv.toFixed(axisDp)}</text>`;
   }
 
   let dlabels = '';
-  for (let g = 0; g <= 5; g++) {
+  for (let g = 0; opts.dates !== false && g <= 5; g++) {
     const frac = (ax.n - 1) * (g / 5);
     const x = smtXAtFrac(ax, frac);
     const t = smtTimeAtFrac(ax, frac);
     const iso = isNaN(t) ? '' : fmtAxisDate(new Date(t).toISOString().slice(0, 10));
     // The first label sits on the plot's left edge: centred there, its first characters fell outside
     // the SVG ("25-09-15" read "5-09-15"), so it starts at the edge instead.
-    const anchor = g === 0 ? 'start' : 'middle';
+    const anchor = g === 0 ? 'start' : g === 5 ? 'end' : 'middle';
     dlabels += `<text x="${x.toFixed(1)}" y="${H - 6}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" text-anchor="${anchor}">${iso}</text>`;
   }
 
@@ -547,8 +561,11 @@ function renderSmtChart(bars, opts) {
     while (qt < d0) { qm += 3; if (qm > 9) { qm -= 12; qy++; } qt = Date.UTC(qy, qm, 1); }
     while (qt <= d1) {
       const x = smtXAtTime(ax, qt), qn = Math.floor(qm / 3) + 1;
-      qLines += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(padT + priceH).toFixed(1)}" stroke="${CHART_THEME.grid}" stroke-width="1" opacity="0.85"/>`;
-      qLabels += `<text x="${(x + 3).toFixed(1)}" y="${(padT + 11)}" font-size="9" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" opacity="0.55">Q${qn} '${String(qy).slice(2)}</text>`;
+      // The boundary is what the tab is read against, so it is stronger than the price grid, and its
+      // label stands above the plot, where no candle and no price line crosses it.
+      const qText = `Q${qn} '${String(qy).slice(2)}`;
+      qLines += `<line x1="${x.toFixed(1)}" y1="${padT - 12}" x2="${x.toFixed(1)}" y2="${(padT + priceH).toFixed(1)}" stroke="${CHART_THEME.text}" stroke-width="1" opacity="0.38"/>`;
+      if (x + 4 + svgTextWidth(qText, 10, 600) <= W - padR) qLabels += `<text x="${(x + 4).toFixed(1)}" y="${padT - 5}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" opacity="0.8">${qText}</text>`;
       qm += 3; if (qm > 9) { qm -= 12; qy++; } qt = Date.UTC(qy, qm, 1);
     }
   }
@@ -562,31 +579,42 @@ function renderSmtChart(bars, opts) {
     trend += `<line class="smt-trend" data-i="${li}" x1="${smtXAtTime(ax, ln.a.t).toFixed(1)}" y1="${yAt(ln.a.p).toFixed(1)}" x2="${smtXAtTime(ax, ln.b.t).toFixed(1)}" y2="${yAt(ln.b.p).toFixed(1)}" stroke="${CHART_THEME.trend}" stroke-width="1.6" stroke-linecap="round"/>`;
   }
 
-  return `<svg class="smt-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="xMinYMin meet" data-key="${opts.key || ''}" data-scope="${esc(scope || '')}" data-plo="${pLo}" data-phi="${pHi}" data-padt="${padT}" data-ploth="${priceH}">`
+  const firstClose = plotted.length ? plotted[0].c : NaN;
+  const lastClose = plotted.length ? plotted[plotted.length - 1].c : NaN;
+  const change = firstClose ? (lastClose - firstClose) / Math.abs(firstClose) * 100 : NaN;
+  const summary = `${(INDEX[opts.key] || {}).display_name || opts.key || 'Market'}, ${opts.label || 'price'}`
+    + (Number.isFinite(lastClose) ? `, last ${smtFmtPrice(lastClose)}` : '')
+    + (Number.isFinite(change) ? `, ${change >= 0 ? 'up' : 'down'} ${Math.abs(change).toFixed(1)}% over the window` : '');
+
+  return `<svg class="smt-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="xMinYMin meet" role="img" aria-label="${esc(summary)}" data-key="${opts.key || ''}" data-scope="${esc(scope || '')}" data-plo="${pLo}" data-phi="${pHi}" data-padt="${padT}" data-ploth="${priceH}">`
     + `<rect x="0" y="0" width="${W}" height="${H}" fill="${CHART_THEME.bg}" rx="7"/>`
     + grid + qLines
     + `<g shape-rendering="crispEdges">${candles}</g>` + candleLine + priceLine + liveDot
     + qLabels + dlabels + trend
-    + `<line class="smt-cross-v" x1="0" y1="${padT}" x2="0" y2="${(padT + priceH).toFixed(1)}" stroke="#334155" stroke-width="1" stroke-dasharray="2,4" opacity="0" pointer-events="none"/>`
-    + `<line class="smt-cross-h" x1="${padL}" y1="0" x2="${(W - padR).toFixed(1)}" y2="0" stroke="#64748b" stroke-width="1" stroke-dasharray="2,4" opacity="0" pointer-events="none"/>`
+    + `<line class="smt-cross-v" x1="0" y1="${padT}" x2="0" y2="${(padT + priceH).toFixed(1)}" style="stroke:var(--crosshair)" stroke-width="1" stroke-dasharray="2,4" opacity="0" pointer-events="none"/>`
+    + `<line class="smt-cross-h" x1="${padL}" y1="0" x2="${(W - padR).toFixed(1)}" y2="0" style="stroke:var(--crosshair-soft)" stroke-width="1" stroke-dasharray="2,4" opacity="0" pointer-events="none"/>`
     + `<g class="smt-cross-date" opacity="0" pointer-events="none">`
-    + `<rect class="smt-cross-date-bg" x="0" y="${(H - 15).toFixed(1)}" width="66" height="13" rx="3" fill="#0f172a"/>`
-    + `<text class="smt-cross-date-tx" x="0" y="${(H - 5).toFixed(1)}" font-size="9.5" font-family="Geist, system-ui, sans-serif" fill="#ffffff" text-anchor="middle"></text>`
+    + `<rect class="smt-cross-date-bg" x="0" y="${(H - 15).toFixed(1)}" width="66" height="14" rx="3" fill="#0f172a"/>`
+    + `<text class="smt-cross-date-tx" x="0" y="${(H - 5).toFixed(1)}" font-size="10" font-family="Geist, system-ui, sans-serif" fill="#ffffff" text-anchor="middle"></text>`
     + `</g>`
     + `</svg>`;
 }
 
-function smtChartSlot(key, bars, domain, width, height, axis) {
+function smtChartSlot(key, bars, domain, width, height, axis, dates) {
   const m = INDEX[key] || {};
   const title = esc(m.display_name || key);
   const intervalLabel = smtState.interval === 'weekly' ? 'Weekly' : 'Daily';
   const rangeLabel = (SMT_RANGES.find(r => r[0] === smtState.range) || [0, ''])[1];
   const modeLabel = smtModeLabel(key);
-  const head = `<div class="smt-chart-title">${title} <span class="smt-chart-meta">${smtInstrumentType(key)} · ${modeLabel} · ${intervalLabel} · ${rangeLabel}</span></div>`;
+  const label = `${smtInstrumentType(key)} · ${modeLabel} · ${intervalLabel} · ${rangeLabel}`;
+  // The dollar moves against most of what it is set beside here, so "the others do not make a new
+  // high" reads the wrong way round on its chart unless the chart says so.
+  const inverse = key === 'usdx' ? ' <span class="smt-chart-meta">· usually moves opposite to the other markets: compare its highs with their lows</span>' : '';
+  const head = `<div class="smt-chart-title">${title} <span class="smt-chart-meta">${label}</span>${inverse}</div>`;
   if (!bars.length || !domain) {
     return `<div class="smt-chart-slot">${head}<div class="smt-empty">No history for this market and window.</div></div>`;
   }
-  return `<div class="smt-chart-slot">${head}${renderSmtChart(bars, { width, height, key, axis })}</div>`;
+  return `<div class="smt-chart-slot">${head}${renderSmtChart(bars, { width, height, key, axis, dates, label })}</div>`;
 }
 
 // Crosshair: the vertical guide is synced across BOTH charts (same date); the
@@ -636,7 +664,8 @@ function bindSmtCrosshair() {
         const cx = Math.min(w - 6 - lw / 2, Math.max(SMT_PADL + lw / 2, xv));
         if (tx) { tx.setAttribute('x', cx.toFixed(1)); tx.textContent = iso; }
         if (bg) { bg.setAttribute('x', (cx - lw / 2).toFixed(1)); }
-        lbl.setAttribute('opacity', '1');
+        // Under the pointer and on the shared date axis; on the third chart it would only cover candles.
+        lbl.setAttribute('opacity', s === svg || s === svgs[svgs.length - 1] ? '1' : '0');
       }
     }
     // In draw mode, highlight the trend line under the pointer so it is clear
@@ -695,17 +724,20 @@ async function renderSmtCharts() {
   const domain = times.length ? [Math.min(...times), Math.max(...times)] : null;
   const chartW = Math.max(360, Math.round((host.clientWidth || 900) - 30));   // slot content box: -28 padding -2 border (border-box) => 1:1 px
   // Height: the width's proportion (at most 320), but no more than lets all three charts fit
-  // between the controls and the bottom of the window, down to a readable 160 (a 124px price
-  // pane). The point of the tab is reading three markets side by side, so a window that has the
-  // room shows all three at once; one that does not scrolls a little instead of three screens.
-  // SMT_SLOT_CHROME is a slot's head, padding and border, SMT_SLOT_GAP the gap between slots
-  // (styles.css .smt-charts).
-  const SMT_SLOT_CHROME = 58, SMT_SLOT_GAP = 18;
+  // between the controls and the bottom of the window, down to SMT_MIN_H. The point of the tab is
+  // reading three markets one above the other, so they share one date axis under the last chart,
+  // and the two above it give that strip back. SMT_SLOT_CHROME is a slot's head, padding and
+  // border, SMT_SLOT_GAP the gap between slots (styles.css .smt-charts).
+  const SMT_SLOT_CHROME = 42, SMT_SLOT_GAP = 10, axisH = SMT_PADB - SMT_PADB_BARE;
   const hostTop = host.getBoundingClientRect().top + window.scrollY;
-  const fitH = Math.floor((window.innerHeight - hostTop - 16 - 2 * SMT_SLOT_GAP - 3 * SMT_SLOT_CHROME) / 3);
-  const chartH = Math.max(160, Math.min(320, Math.round(chartW * 0.24), fitH));
+  const fitH = Math.floor((window.innerHeight - hostTop - 12 - 2 * SMT_SLOT_GAP - 3 * SMT_SLOT_CHROME - axisH) / 3);
+  const chartH = Math.max(SMT_MIN_H, Math.min(320, Math.round(chartW * 0.24), fitH));
   smtAxis = smtBuildAxis(barsList, chartW - SMT_PADL - SMT_PADR);   // one shared ordinal axis for all 3 charts
-  host.innerHTML = keys.map((k, i) => smtChartSlot(k, barsList[i], domain, chartW, chartH, smtAxis)).join('');
+  host.innerHTML = keys.map((k, i) => {
+    const last = i === keys.length - 1;
+    return smtChartSlot(k, barsList[i], domain, chartW, chartH + (last ? axisH : 0), smtAxis, last);
+  }).join('');
+  syncSmtClear();
   host.classList.toggle('smt-drawing', smtDraw);
   bindSmtCrosshair();
   bindSmtDraw();

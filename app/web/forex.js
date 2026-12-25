@@ -122,7 +122,7 @@ function fxCorrVerdict(v) {
   if (a < 0.2) return { word: 'No meaningful correlation', color: 'var(--muted)' };
   const strength = a >= 0.7 ? 'Strong' : a >= 0.4 ? 'Moderate' : 'Weak';
   const dir = v >= 0 ? 'positive' : 'inverse';
-  return { word: `${strength} ${dir} correlation`, color: v >= 0 ? 'var(--up-text)' : 'var(--down-text)' };
+  return { word: `${strength} ${dir} correlation`, color: 'var(--text)' };   // green/red mean up/down here; a correlation is neither
 }
 
 function fxMiniCard(pairKey, series, fromDate, toDate) {
@@ -150,7 +150,7 @@ function fxMiniCard(pairKey, series, fromDate, toDate) {
   const dec = last >= 100 ? 2 : last >= 1 ? 4 : 5;
   return `<div class="fx-mini">
     <div class="fx-mini-head"><span class="fx-mini-title">${esc(name)}</span><span class="fx-mini-last" style="color:${up ? 'var(--up-text)' : 'var(--down-text)'}">${last.toFixed(dec)} <small>(${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%)</small></span></div>
-    <svg viewBox="0 0 ${W} ${H}"><path d="${area}" fill="${fill}" stroke="none"/><path d="${d.trim()}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}, ${pts.length} sessions, ${chg >= 0 ? 'up' : 'down'} ${Math.abs(chg).toFixed(1)}%"><path d="${area}" fill="${fill}" stroke="none"/><path d="${d.trim()}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>
   </div>`;
 }
 
@@ -364,7 +364,7 @@ function fxCurrencyHeat(score, maxScore = fxMaxScore()) {
   const border = t >= 0.5
     ? mixRgb([212, 219, 231], [14, 166, 121], f * 0.75)
     : mixRgb([212, 219, 231], [229, 62, 62], f * 0.65);
-  const color = t > 0.62 ? '#07543f' : t < 0.38 ? '#8f2424' : '#647084';
+  const color = t > 0.62 ? '#07543f' : t < 0.38 ? '#8f2424' : '#566274';
   return `--fx-chip-bg:${rgb(bg)};--fx-chip-border:${rgb(border)};--fx-chip-color:${color};`;
 }
 
@@ -419,10 +419,16 @@ function fxPairTile(p, tone) {
   const inWatch = watchlist.includes(`fxpair:${p.base.key}|${p.quote.key}`);
   const isBear = tone === 'bearish';
   const label = isBear ? `Bear -${fxAbsScoreLabel(p.spread)}/${fxMaxPairSpread()}` : `Bull +${fxAbsScoreLabel(p.spread)}/${fxMaxPairSpread()}`;
-  return `<div class="fx-pair ${tone}" tabindex="0" style="${fxPairHeat(p.spread, tone, p.heat)}" onclick="openFxPairChart('${p.base.key}','${p.quote.key}','${p.base.cur}','${p.quote.cur}')" title="Open ${p.base.cur}/${p.quote.cur} chart">
-    <span class="fx-pair-name">${p.base.cur}/${p.quote.cur}</span>
-    <span class="fx-pair-spread">${label}</span>
-    <button type="button" class="fx-pair-add${inWatch ? ' on' : ''}" onclick="fxAddPair('${p.base.key}','${p.quote.key}', event)" title="Add pair to watchlist">${inWatch ? '★ saved' : '+ Watchlist'}</button>
+  const pair = `${p.base.cur}/${p.quote.cur}`;
+  const text = `<span class="fx-pair-name">${pair}</span>
+    <span class="fx-pair-spread">${label}</span>`;
+  // Two buttons side by side: the pair (its hit area covers the tile, styles.css) and Watchlist.
+  // A focusable div around a button announced neither as what it is. The bot's card is a picture.
+  const open = _isCardMode() ? text
+    : `<button type="button" class="fx-pair-open" data-focus-key="open-${pair}" onclick="openFxPairChart('${p.base.key}','${p.quote.key}','${p.base.cur}','${p.quote.cur}')" title="Open ${pair} chart">${text}</button>`;
+  return `<div class="fx-pair ${tone}" style="${fxPairHeat(p.spread, tone, p.heat)}">
+    ${open}
+    <button type="button" class="fx-pair-add${inWatch ? ' on' : ''}" data-focus-key="add-${pair}" aria-pressed="${inWatch}" aria-label="${pair} in watchlist" onclick="fxAddPair('${p.base.key}','${p.quote.key}', event)" title="${inWatch ? 'Remove pair from watchlist' : 'Add pair to watchlist'}">${inWatch ? '★ saved' : '+ Watchlist'}</button>
   </div>`;
 }
 
@@ -478,7 +484,7 @@ function fxRateScoreTone(score) {
 
 function fxFilterLegend() {
   return `<div class="fx-detail-panel">
-    <div class="fx-detail-title" role="heading" aria-level="2">Heatmap Filter Logic</div>
+    <div class="fx-detail-title" role="heading" aria-level="3">How the score works</div>
     <div class="fx-detail-copy">Currency score = Seasonals + COT Hedging + Term Structure + Interest Rate Bias. Pair score = base currency score minus quote currency score, with each pair written the way the market quotes it (EUR/USD, never USD/EUR).</div>
     <div class="fx-filter-line"><strong>Seasonals, COT Hedging:</strong> +1 bullish / -1 bearish · <strong>Term Structure:</strong> +1 premium / -1 discount · <strong>Interest Rates:</strong> +${FX_INTEREST_RATE_SCORE_RANGE} highest / -${FX_INTEREST_RATE_SCORE_RANGE} lowest, scaled across the FX basket.</div>
     <div class="fx-filter-line"><strong>Pairs shown:</strong> the six widest score gaps on each side, widest first. From ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()} on a gap counts as a strong divergence; narrower pairs are drawn paler.</div>
@@ -487,7 +493,7 @@ function fxFilterLegend() {
 
 function fxInterestRateTable(rateRanking) {
   return `<div class="fx-detail-panel fx-rate-panel">
-    <div class="fx-detail-title" role="heading" aria-level="2">Interest Rates</div>
+    <div class="fx-title fx-rate-title" role="heading" aria-level="2">Interest Rates</div>
     <div class="fx-rate-table-wrap">
       <table class="fx-rate-table">
         <thead>
@@ -510,7 +516,7 @@ function fxInterestRateTable(rateRanking) {
               <td>${esc(meta.centralBank || 'n/a')}</td>
               <td>${esc(meta.label || 'Policy rate')}</td>
               <td class="fx-rate-score ${tone}">${fxScoreLabel(r.rateScore)}</td>
-              <td>${esc(meta.asOf || 'n/a')}</td>
+              <td>${meta.asOf ? esc(fmtBoardDate(meta.asOf)) : 'n/a'}</td>
             </tr>`;
           }).join('')}
         </tbody>
@@ -572,7 +578,7 @@ function renderFxSection() {
   el.innerHTML = `
     <div class="fx-head">
       <div class="fx-title" role="heading" aria-level="2">FX Strength &amp; Pairs</div>
-      <div class="fx-note">Signals (-3…+3) + rates (+/-${FX_INTEREST_RATE_SCORE_RANGE}) · total max +/-${fxMaxScore()}</div>
+      <div class="fx-note">Signals ±3 + rates ±${FX_INTEREST_RATE_SCORE_RANGE} · total ±${fxMaxScore()}</div>
     </div>
     ${biasBoard}
     ${neutralRow}
@@ -762,7 +768,7 @@ function renderFxPairChart(baseCur, quoteCur, bars, direction) {
   // bar centre (today), opacity 0.2; marker triangle at the start bar (same offsets).
   const x1 = barXs[markIdx], x2 = barXs[n - 1];
   const band = x2 > x1
-    ? `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${priceH}" fill="${bull ? '#16a34a' : '#dc2626'}" opacity="0.2"/>`
+    ? `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${priceH}" fill="${bull ? CHART_THEME.setupBull : CHART_THEME.setupBear}" opacity="0.2"/>`
     : '';
   const lb = bars[markIdx], mx = barXs[markIdx];
   let mark = '';
@@ -816,23 +822,14 @@ function fxAddPair(baseKey, quoteKey, event) {
   else if (INDEX[baseKey] && INDEX[quoteKey]) watchlist.push(key);
   saveWatchlist();
   renderWatchlist();
+  const restore = keepFocusIn(document.getElementById('fxSection'));
   renderFxSection();
+  restore();
 }
 
 // ── TradingView FX chart widget (opens under the heatmap when a pair is clicked) ──
 let fxPairState = null;
 let fxTradingViewWidgetSeq = 0;
-const FX_TV_INTERVALS = [
-  ['1', '1 min'],
-  ['5', '5 min'],
-  ['15', '15 min'],
-  ['60', '1 h'],
-  ['240', '4 h'],
-  ['D', 'Daily'],
-  ['W', 'Weekly'],
-  ['M', 'Monthly'],
-];
-
 function fxTradingViewSymbol(baseCur, quoteCur) {
   return `FOREXCOM:${String(baseCur || '').toUpperCase()}${String(quoteCur || '').toUpperCase()}`;
 }
@@ -878,12 +875,6 @@ function fxTradingViewOverrides() {
   return { ...base, ...series };
 }
 
-function fxTimeframeButtons(activeInterval) {
-  return `<div class="fx-timeframe-bar" aria-label="Interval">${FX_TV_INTERVALS.map(([value, label]) =>
-    `<button class="fx-timeframe-btn${activeInterval === value ? ' active' : ''}" type="button" onclick="setFxTradingViewInterval('${value}')">${label}</button>`
-  ).join('')}</div>`;
-}
-
 function loadTradingViewScript() {
   if (window.TradingView && typeof window.TradingView.widget === 'function') return Promise.resolve();
   const existing = document.getElementById('tradingview-widget-script');
@@ -904,17 +895,21 @@ function loadTradingViewScript() {
   });
 }
 
-async function openFxPairChart(baseKey, quoteKey, baseCur, quoteCur, interval = (fxPairState && fxPairState.interval) || 'D') {
+// No interval row of our own: the widget brings one, and two of them stood on top of each other.
+async function openFxPairChart(baseKey, quoteKey, baseCur, quoteCur) {
   const wrap = document.getElementById('fxPairChart');
   if (!wrap) return;
   const symbol = fxTradingViewSymbol(baseCur, quoteCur);
   const pair = `${baseCur}/${quoteCur}`;
   const containerId = `fxTradingViewWidget_${++fxTradingViewWidgetSeq}`;
-  fxPairState = { baseKey, quoteKey, baseCur, quoteCur, symbol, containerId, interval };
+  // A newly opened pair is the one to size: the calculator below follows it. Not on a re-mount of
+  // the same pair (theme switch), which would undo a pair picked in the calculator since.
+  if (!fxPairState || fxPairState.symbol !== symbol) setPositionSizePair(baseCur, quoteCur);
+  fxPairState = { baseKey, quoteKey, baseCur, quoteCur, symbol, containerId };
   wrap.hidden = false;
   wrap.innerHTML = `<div class="fx-chart-head">
       <div class="fx-chart-title">${esc(pair)} <span class="fx-chart-sub">· TradingView free widget · ${esc(symbol)}</span></div>
-      <div class="fx-chart-ctrls">${fxTimeframeButtons(interval)}<button class="fx-chart-close" type="button" onclick="closeFxPairChart()" title="Close">✕</button></div>
+      <div class="fx-chart-ctrls"><button class="fx-chart-close" type="button" onclick="closeFxPairChart()" title="Close" aria-label="Close the ${esc(pair)} chart">✕</button></div>
     </div>
     <div class="fx-tv-wrap"><div id="${containerId}"></div></div>`;
   try {
@@ -923,7 +918,7 @@ async function openFxPairChart(baseKey, quoteKey, baseCur, quoteCur, interval = 
     new TradingView.widget({
       autosize: true,
       symbol,
-      interval,
+      interval: 'D',
       timezone: 'Etc/UTC',
       theme: (typeof currentTheme === 'function' && currentTheme() === 'dark') ? 'dark' : 'light',
       style: fxTradingViewStyle(),
@@ -945,16 +940,11 @@ async function openFxPairChart(baseKey, quoteKey, baseCur, quoteCur, interval = 
   } catch (e) {
     wrap.innerHTML = `<div class="fx-chart-head">
         <div class="fx-chart-title">${esc(pair)} <span class="fx-chart-sub">· ${esc(symbol)}</span></div>
-        <div class="fx-chart-ctrls"><button class="fx-chart-close" type="button" onclick="closeFxPairChart()" title="Close">✕</button></div>
+        <div class="fx-chart-ctrls"><button class="fx-chart-close" type="button" onclick="closeFxPairChart()" title="Close" aria-label="Close the ${esc(pair)} chart">✕</button></div>
       </div>
       <div class="screener-empty">TradingView widget could not be loaded. Open ${esc(symbol)} directly on tradingview.com.</div>`;
   }
-  wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-}
-
-function setFxTradingViewInterval(interval) {
-  if (!fxPairState) return;
-  openFxPairChart(fxPairState.baseKey, fxPairState.quoteKey, fxPairState.baseCur, fxPairState.quoteCur, interval);
+  wrap.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
 }
 
 function closeFxPairChart() {
@@ -975,6 +965,6 @@ function repaintFxThemed() {
 // Re-create the currently open FX pair chart with the active theme (no-op if none open).
 function remountFxPairChart() {
   if (!fxPairState) return;
-  openFxPairChart(fxPairState.baseKey, fxPairState.quoteKey, fxPairState.baseCur, fxPairState.quoteCur, fxPairState.interval);
+  openFxPairChart(fxPairState.baseKey, fxPairState.quoteKey, fxPairState.baseCur, fxPairState.quoteCur);
 }
 

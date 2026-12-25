@@ -49,6 +49,7 @@ const LINE_ICON_PATHS = {
   calendar: '<rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M3.5 10h17M8 2.5v4M16 2.5v4"/>',
   hourglass: '<path d="M6 2.5h12M6 21.5h12"/><path d="M7.5 2.5V5c0 3 4.5 4.5 4.5 7s-4.5 4-4.5 7v2.5M16.5 2.5V5c0 3-4.5 4.5-4.5 7s4.5 4 4.5 7v2.5"/>',
   pencil: '<path d="M15.5 4.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4z"/><path d="M13.5 6.5l3 3"/>',
+  lock: '<rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   foldRight: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M15 4v16"/><path d="M8 9.5 10.5 12 8 14.5"/>',
@@ -89,6 +90,9 @@ const CHART_THEME = {
   spread:'#7c3aed',       // calendar spread (front - next)
   spreadPremium:'#0ea679', // spread line above 0 (premium); own token, NOT bull — a preset may recolour bull
   spreadDiscount:'#e53e3e', // spread line at or below 0 (discount); green/red like the volume pane
+  setupBull:'#16a34a',    // the 3/3 period band; own tokens, NOT bull/bear — "Black on White" paints both black
+  setupBear:'#dc2626',
+  setupEnd:'#f59e0b',     // the day a 3/3 period ended
   trend:'#000000',        // Macro-Shift user trend lines (black light / white dark)
   season5y:'#1a56db',     // Seasonals curves, each >= 3:1 on its theme's chart ground
   season10y:'#9333ea',
@@ -104,6 +108,7 @@ const _CHART_THEME_VARS = {
   oi:'--chart-oi', oiCftc:'--chart-oi-cftc', oiCme:'--chart-oi-cme', oiYf:'--chart-oi-yf',
   oiSeasonal:'--chart-oi-seasonal', spread:'--chart-spread',
   spreadPremium:'--chart-spread-premium', spreadDiscount:'--chart-spread-discount',
+  setupBull:'--chart-setup-bull', setupBear:'--chart-setup-bear', setupEnd:'--chart-setup-end',
   trend:'--chart-trend',
   season5y:'--chart-season-5y', season10y:'--chart-season-10y', season15y:'--chart-season-15y', seasonMax:'--chart-season-max',
   cotLong:'--chart-cot-long', cotShort:'--chart-cot-short'
@@ -248,7 +253,7 @@ const CHART_COLOR_TOKENS = [
   '--chart-bull', '--chart-bull-wick', '--chart-bear', '--chart-bear-wick',
   '--chart-volume', '--chart-volume-bull', '--chart-volume-bear',
   '--chart-oi', '--chart-oi-cftc', '--chart-oi-cme', '--chart-oi-yf',
-  '--chart-spread', '--chart-trend'
+  '--chart-spread', '--chart-spread-premium', '--chart-spread-discount', '--chart-trend'
 ];
 
 const CHART_PRESETS_KEY = 'ch_chart_presets.v1';
@@ -544,15 +549,16 @@ function saveWatchlist() {
 
 // Single source of truth for top-level pages. To add a page: add an entry here,
 // a <section id="<id>Page"> below, and a nav button — switchPage / activePage /
-// saved-page restore all derive from this list (no more parallel lists to miss).
+// saved-page restore all derive from this list (no more parallel lists to miss). The keys 1-8
+// follow this order, so it has to match the nav's.
 const PAGES = [
   { id: 'overview',  load: null },
+  { id: 'bigchart',  load: () => openBigChart() },   // beside Futures: the same market, maximized
   { id: 'forex',     load: () => openForex() },
   { id: 'screener',  load: () => openScreener() },
   { id: 'seasonals', load: () => renderSeasonalsPage() },
   { id: 'smt',       load: () => openSmt() },
   { id: 'tools',     load: () => openTools() },
-  { id: 'bigchart',  load: () => openBigChart() },
   { id: 'settings',  load: () => openSettings() },
 ];
 const PAGE_IDS = new Set(PAGES.map(p => p.id));
@@ -614,7 +620,7 @@ function switchPage(page) {
   // open TradingView pair chart so it follows the theme switched while Forex was hidden.
   if (target === 'forex' && _fxThemeDirty) { _fxThemeDirty = false; if (typeof remountFxPairChart === 'function') remountFxPairChart(); }
   renderWatchlist();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: scrollMotion() });
 }
 
 function activePage() {
@@ -643,6 +649,33 @@ function keepFocusIn(container) {
   const el = document.activeElement;
   const key = container && el && el !== container && container.contains(el) ? el.dataset.focusKey : null;
   return () => { if (key) container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus(); };
+}
+
+// ── Flyouts opened from a button (Charts tab: + Indicators, the drawing tools, visibility) ──
+// The button says whether it is expanded, the first entry takes focus, the arrow keys walk the
+// entries, and Esc closes the flyout and hands focus back. `btnSel` is a selector and not the
+// element, because the toolbars rebuild their buttons.
+function openFlyout(fly, btnSel, close) {
+  document.querySelector(btnSel)?.setAttribute('aria-expanded', 'true');
+  const items = () => [...fly.querySelectorAll('button, input, select')].filter(b => !b.disabled);
+  fly.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || !e.target.matches('button')) return;
+    e.preventDefault();
+    const list = items(), i = list.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+    list[(i + list.length) % list.length]?.focus();
+  });
+  items()[0]?.focus({ preventScroll: true });
+}
+function removeFlyout(id, btnSel) {
+  const fly = document.getElementById(id);
+  if (!fly) return;
+  const hadFocus = fly.contains(document.activeElement);
+  fly.remove();
+  const btn = document.querySelector(btnSel);
+  if (!btn) return;
+  btn.setAttribute('aria-expanded', 'false');
+  if (hadFocus) btn.focus({ preventScroll: true });
 }
 
 // ── In-page questions and notices ──
@@ -739,6 +772,20 @@ function parseBoardDay(value) {
   if (m && m[1] in _BOARD_MONTHS) return new Date(+m[3], _BOARD_MONTHS[m[1]], +m[2]);
   return null;
 }
+// Is this bar still trading? `__live` alone does not say so: out of session the live quote is the
+// settled day's last print, spliced over that day's bar under the same flag (a Sunday showed "Live"
+// over Friday's candle). Only a bar past the board's settled session is still forming.
+function isFormingBar(bar) {
+  if (!bar || !bar.__live) return false;
+  const day = parseBoardDay(bar.date);
+  const settled = parseBoardDay(window.__CONFIG__ && window.__CONFIG__.genDate);
+  return !settled || !day || day > settled;
+}
+function prefersReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+// For every scroll the app starts itself: 'smooth' only without the system's reduced-motion setting.
+function scrollMotion() { return prefersReducedMotion() ? 'auto' : 'smooth'; }
 // "Fri, Dec 11" — the weekday is the point: on a Sunday it says the board is Friday's.
 // The year only when the day is far away: a settle is days old, and "Thu, Dec 31, 2026" on
 // Jan 2 would widen the header for nothing.
@@ -759,7 +806,7 @@ const UNDO_NOTICE_MS = 10000;
 // card-mode PNGs are drawn from SVG, never from these buttons.
 // Segments only: the drawing toolbar mixes tools with plain actions (Clear all, Undo), and an
 // action announced as a toggle would be wrong, so it stays out; so do the "Hide both" actions.
-const ARIA_PRESSED_SELECTOR = '.ctrl-btn, .fx-timeframe-btn, .set-seg, .draw-group-opt, '
+const ARIA_PRESSED_SELECTOR = '.ctrl-btn, .fx-timeframe-btn, .draw-group-opt, '
   + '.draw-ctx-btn, .draw-ctx-swatch, .smt-chip, .wk-week-btn, .screener-view-tab';
 const ARIA_CURRENT_SELECTOR = '.commodity-item';
 function _syncSelectionAria(el) {
@@ -803,15 +850,29 @@ function svgTextWidth(text, px = 10, weight = 400) {
 function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's')}`; }
 
 // ── Keyboard accelerators (power users) ──
-// 1–7 jump to the seven top tabs (in nav order), t toggles theme, / focuses the
-// Screener search. Suppressed while typing in a field (Esc blurs it) and in the
-// content-bot card-mode export. Invisible to novices; the nav tab titles hint them.
+// 1–8 jump to the eight top tabs (in nav order), t toggles theme, / focuses a market search,
+// ? opens the list in Settings → Keyboard, where these single keys can be switched off.
+// Cmd/Ctrl+Z runs the Undo of a notice on screen. Suppressed while typing in a field (Esc blurs
+// it) and in the content-bot card-mode export.
+const SINGLE_KEYS_KEY = 'charthorizon.singleKeys.v1';
+function singleKeysOn() {
+  try { return localStorage.getItem(SINGLE_KEYS_KEY) !== 'off'; } catch (e) { return true; }
+}
+function setSingleKeys(on) {
+  try { localStorage.setItem(SINGLE_KEYS_KEY, on ? 'on' : 'off'); } catch (e) {}
+}
 function _isTypingTarget(el) {
   if (!el) return false;
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable;
 }
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')
+      && _appNoticeAction && !_isTypingTarget(e.target) && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    document.querySelector('#appNotice .app-notice-action').click();
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (document.body.classList.contains('card-mode') || document.body.classList.contains('fx-card-mode')) return;
   if (document.querySelector('dialog[open]')) return;   // an open question keeps its keys: no tab switch behind it
@@ -834,11 +895,17 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[tabindex="0"][onclick]:not(a, button)')) {
     e.preventDefault(); e.target.click(); return;
   }
+  if (!singleKeysOn()) return;
   if (e.key >= '1' && e.key <= '8') {
     const p = PAGES[+e.key - 1];
     if (p) { e.preventDefault(); switchPage(p.id); }
   } else if (e.key === 't' || e.key === 'T') {
     e.preventDefault(); toggleTheme();
+  } else if (e.key === '?') {
+    e.preventDefault();
+    switchPage('settings');
+    const card = document.getElementById('settingsShortcuts');
+    if (card) { card.scrollIntoView({ block: 'center' }); card.querySelector('[role="heading"]')?.focus({ preventScroll: true }); }
   } else if (e.key === '/') {
     e.preventDefault();
     // On a tab with a market list, "/" filters that list; everywhere else it searches the Screener.
@@ -870,11 +937,20 @@ function activeMarketKey(context = activePage()) {
 
 // ── Screener (lean per-market signals from screener.json) ──
 
-function watchlistQuote(key) {
-  if (isFxPairKey(key)) return fxPairQuote(key);
+// A market's settled price as the lists show it (watchlist, Screener): the front month's, the
+// contract the Futures and Charts tabs open on. The lists used to quote the continuous series,
+// which settles on another month for weeks around a roll: natural gas read 3.444 in the watchlist
+// beside 3.125 in the chart. `contract` names the month, so the two can be matched. A market
+// without a priced contract falls back to its continuous series and says so.
+function marketQuote(key) {
   const meta = INDEX[key];
   const cfg = meta && catCache[meta.slug] && catCache[meta.slug][key];
   if (!cfg) return null;
+  const front = (cfg.contracts || [])[frontContractIndex(cfg.contracts)];
+  if (front && Number.isFinite(front.last)) {
+    return { close: front.last, pct: Number.isFinite(front.change_pct) ? front.change_pct : null,
+      decimals: cfg.tick_decimals ?? 2, unit: cfg.unit || '', contract: front.contract_symbol || front.yf_symbol };
+  }
   const hist = (getContinuousContract(cfg).history || []);
   if (!hist.length) return null;
   const last = hist[hist.length - 1];
@@ -883,8 +959,9 @@ function watchlistQuote(key) {
   const prevClose = Number(prev.close);
   if (!Number.isFinite(close)) return null;
   const pct = prevClose ? ((close - prevClose) / prevClose * 100) : 0;
-  return { close, pct, decimals: cfg.tick_decimals ?? 2, unit: cfg.unit || '' };
+  return { close, pct, decimals: cfg.tick_decimals ?? 2, unit: cfg.unit || '', contract: 'Continuous' };
 }
+function watchlistQuote(key) { return isFxPairKey(key) ? fxPairQuote(key) : marketQuote(key); }
 
 let _watchlistWasEmpty = null;   // renderWatchlist: the column's last shape ('empty' | 'folded' | 'open')
 
@@ -974,7 +1051,7 @@ function renderWatchlist() {
     }
     if (!body) return;
     if (!watchlist.length) {
-      body.innerHTML = '<div class="watchlist-empty">No markets yet. Tap ★ on a Screener row, or use + Market above, to track one here.</div>';
+      body.innerHTML = '<div class="watchlist-empty">No markets yet. Click ★ on a Screener row, or + Market above, to track one here.</div>';
       return;
     }
     body.innerHTML = watchlist.map(key => {
@@ -985,12 +1062,13 @@ function renderWatchlist() {
       const quote = watchlistQuote(key);
       const active = key === activeKey;
       const quoteHtml = quote
-        ? `<span class="watchlist-quote"><span>${fmtNum(quote.close, quote.decimals)}</span><span class="${quote.pct >= 0 ? 'pos' : 'neg'}">${quote.pct >= 0 ? '+' : ''}${quote.pct.toFixed(2)}%</span></span>`
+        ? `<span class="watchlist-quote"><span>${fmtNum(quote.close, quote.decimals)}</span>${fmtPctSpan(quote.pct)}</span>`
         : '';
+      const metaText = quote && quote.contract ? `${cat} · ${quote.contract}` : cat;
       return `<div class="watchlist-item ${active ? 'active' : ''}" data-watchlist-item="${key}">
         <button class="watchlist-open" type="button" onclick="openWatchlistMarket('${key}', '${context}')">
           <span class="watchlist-name">${esc(name)}</span>
-          <span class="watchlist-meta">${esc(cat)}</span>
+          <span class="watchlist-meta">${esc(metaText)}</span>
           ${quoteHtml}
         </button>
         <button class="watchlist-remove" type="button" onclick="removeFromWatchlist('${key}', event)" title="Remove" aria-label="Remove ${esc(name)} from watchlist">×</button>
@@ -1031,9 +1109,20 @@ function addCurrentToWatchlist(context = activePage()) {
 
 function removeFromWatchlist(key, event) {
   if (event) event.stopPropagation();
+  const at = watchlist.indexOf(key);
+  if (at < 0) return;
   watchlist = watchlist.filter(item => item !== key);
   saveWatchlist();
   renderWatchlist();
+  const name = isFxPairKey(key) ? fxPairLabel(key) : (INDEX[key] || {}).display_name || key;
+  // The next tile slides under the pointer, so a second click would take it too.
+  appNotice(`${name} removed from the watchlist`, UNDO_NOTICE_MS, { label: 'Undo', run: () => {
+    if (watchlist.includes(key)) return;
+    watchlist.splice(Math.min(at, watchlist.length), 0, key);
+    saveWatchlist();
+    renderWatchlist();
+    if (typeof renderScreener === 'function') renderScreener();
+  } });
 }
 
 // ── Lazily load category data (fetch on first access) ──
@@ -1174,26 +1263,28 @@ function buildCommoditySidebarHtml(idPrefix, clickHandler) {
   const orderedCats = Object.keys(cats).sort((a, b) => rank(a) - rank(b));
   // 39 markets in one column: a filter on top ("/" focuses it on these tabs), and the arrow keys
   // walk the list (see the keydown handler above and moveSidebarFocus).
-  let html = `<div class="aside-filter"><input type="search" class="aside-filter-input" placeholder="Filter markets  /"
-      aria-label="Filter markets" autocomplete="off" spellcheck="false" oninput="filterCommoditySidebar(this)"></div>`;
+  let html = `<div class="aside-filter"><input type="search" class="aside-filter-input" placeholder="Name or ticker  /"
+      aria-label="Filter markets by name or ticker" autocomplete="off" spellcheck="false" oninput="filterCommoditySidebar(this)"></div>`;
   for (const cat of orderedCats) {
     html += `<div class="aside-section">
       <div class="aside-label" role="heading" aria-level="2">${catIcon(cat)}${esc(cat)}</div>`;
     for (const [k, v] of cats[cat]) {
-      html += `<button class="commodity-item" id="${idPrefix}-${k}" type="button" data-filter="${esc(_sidebarFilterWords(v.display_name, k, cat))}" onclick="${clickHandler}('${k}')">${esc(v.display_name)}</button>`;
+      html += `<button class="commodity-item" id="${idPrefix}-${k}" type="button" data-ticker="${esc(v.ticker || '')}"${v.ticker ? ` title="${esc(v.display_name)} (${esc(v.ticker)})"` : ''} data-filter="${esc(_sidebarFilterWords(v.display_name, k, cat))}" onclick="${clickHandler}('${k}')">${esc(v.display_name)}</button>`;
     }
     html += `</div>`;
   }
-  html += `<div class="aside-filter-empty" hidden>No market matches.</div>`;
+  html += `<div class="aside-filter-empty" hidden>No market matches. Try a name or a ticker, like gold or CL.
+      <button type="button" class="aside-filter-clear" onclick="clearSidebarFilter(this)">Clear filter</button></div>`;
   return html;
 }
 
 // A market's filter text: every word of its name, key and category, each also with its punctuation
 // dropped ("E-mini S&P 500" answers to "e", "mini", "emini", "s", "p", "sp", "500"). Matching is by
 // word start, so "co" finds Copper, Corn and Cocoa and not Bitcoin.
+// The exchange root ("CL", "6E") is one of the words: it is what a futures trader types.
 function _sidebarFilterWords(name, key, cat) {
   const words = new Set();
-  `${name} ${key.replace(/_/g, ' ')} ${cat}`.toLowerCase().split(/\s+/).forEach(part => {
+  `${name} ${key.replace(/_/g, ' ')} ${cat} ${(INDEX[key] || {}).ticker || ''}`.toLowerCase().split(/\s+/).forEach(part => {
     const joined = part.replace(/[^a-z0-9]/g, '');
     if (joined) words.add(joined);
     part.split(/[^a-z0-9]+/).forEach(w => { if (w) words.add(w); });
@@ -1201,17 +1292,23 @@ function _sidebarFilterWords(name, key, cat) {
   return ' ' + [...words].join(' ');
 }
 
+// The words a query is matched by, and the test itself: shared by the market lists and the Screener.
+function _filterQueryWords(q) {
+  return String(q || '').toLowerCase().split(/\s+/).map(w => w.replace(/[^a-z0-9]/g, '')).filter(Boolean);
+}
+function _filterHit(filterText, words) { return words.every(w => (filterText || '').includes(' ' + w)); }
+
 // Show only the markets that have a word starting with every typed word; a category with none
 // left disappears with its heading.
 function filterCommoditySidebar(input) {
   const aside = input && input.closest('aside');
   if (!aside) return;
-  const words = input.value.toLowerCase().split(/\s+/).map(w => w.replace(/[^a-z0-9]/g, '')).filter(Boolean);
+  const words = _filterQueryWords(input.value);
   let shown = 0;
   aside.querySelectorAll('.aside-section').forEach(sec => {
     let any = false;
     sec.querySelectorAll('.commodity-item').forEach(btn => {
-      const hit = words.every(w => (btn.dataset.filter || '').includes(' ' + w));
+      const hit = _filterHit(btn.dataset.filter, words);
       btn.hidden = !hit;
       if (hit) { any = true; shown++; }
     });
@@ -1220,6 +1317,14 @@ function filterCommoditySidebar(input) {
   const empty = aside.querySelector('.aside-filter-empty');
   if (empty) empty.hidden = shown > 0;
   aside.classList.toggle('is-filtering', words.length > 0);   // drops the dividers between what is left
+}
+
+function clearSidebarFilter(btn) {
+  const input = btn.closest('aside')?.querySelector('.aside-filter-input');
+  if (!input) return;
+  input.value = '';
+  filterCommoditySidebar(input);
+  input.focus();
 }
 
 // The visible market buttons of one sidebar, in order.
@@ -1241,7 +1346,19 @@ function asideFilterKey(e) {
   const input = e.target, aside = input.closest('aside');
   const first = _sidebarItems(aside)[0];
   if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); return true; }
-  if (e.key === 'Enter' && first && input.value.trim()) { e.preventDefault(); first.click(); first.focus(); return true; }
+  if (e.key === 'Enter' && first && input.value.trim()) {
+    e.preventDefault();
+    // An exact ticker wins over list order: "CL" is WTI, not the first name starting with those letters.
+    const typed = _filterQueryWords(input.value).join('');
+    const pick = _sidebarItems(aside).find(b => b.dataset.ticker && b.dataset.ticker.toLowerCase() === typed) || first;
+    // The filter has done its job: with the text left standing the list stayed cut to one market.
+    input.value = '';
+    filterCommoditySidebar(input);
+    pick.click();
+    pick.focus();
+    pick.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
   if (e.key === 'Escape' && input.value) { e.preventDefault(); input.value = ''; filterCommoditySidebar(input); return true; }
   return false;
 }
@@ -1276,6 +1393,11 @@ function fmtNum(n, dec) {
   if (n === null || n === undefined) return null;
   return Number(n).toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec});
 }
+// A signed percentage, coloured by side; a dash where there is none.
+function fmtPctSpan(pct) {
+  if (pct === null || pct === undefined || !Number.isFinite(Number(pct))) return '<span class="na">–</span>';
+  return `<span class="${pct >= 0 ? 'pos' : 'neg'}">${pct >= 0 ? '+' : ''}${Number(pct).toFixed(2)}%</span>`;
+}
 function fmtInt(n) {
   if (n === null || n === undefined) return null;
   return Number(n).toLocaleString('en-US');
@@ -1293,18 +1415,23 @@ function fmtAxisDate(iso) {
   return m ? `${AXIS_MONTHS[+m[2] - 1]} ${m[3]} '${m[1].slice(2)}` : String(iso || '');
 }
 
+// A date in running text: "Dec 24, 2026", the wording of the header stamp. Raw ISO dates stood
+// beside it in the legends and tables.
+function fmtBoardDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return m ? `${AXIS_MONTHS[+m[2] - 1]} ${+m[3]}, ${m[1]}` : String(iso || '');
+}
+
 function fmtExpiry(iso) {
   if (!iso) return '<span class="na">–</span>';
   const d = new Date(iso + 'T00:00:00');
   if (isNaN(d)) return '<span class="na">–</span>';
   const wd = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()];
-  const dd = String(d.getDate()).padStart(2,'0');
-  const mm = String(d.getMonth()+1).padStart(2,'0');
   const today = new Date(); today.setHours(0,0,0,0);
   const days = Math.round((d - today) / 86400000);
-  const daysTxt = days > 0 ? `in ${days} days` : days === 0 ? 'today' : 'expired';
+  const daysTxt = days > 0 ? `in ${days} day${days === 1 ? '' : 's'}` : days === 0 ? 'today' : 'expired';
   const cls = (days >= 0 && days <= 14) ? 'expiry-soon' : '';
-  return `<span class="${cls}">${wd} ${mm}/${dd}/${d.getFullYear()}</span><div class="expiry-sub">${daysTxt}</div>`;
+  return `<span class="${cls}">${wd}, ${fmtBoardDate(iso)}</span><div class="expiry-sub">${daysTxt}</div>`;
 }
 
 function getCurrentCfg() {

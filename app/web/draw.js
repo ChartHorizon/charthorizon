@@ -828,17 +828,19 @@ const TOOL_GROUPS = [
   { key: 'rr',    title: 'Risk / Reward', icon: '<path d="M4 12h16M4 6h16v12H4z"/><path d="M8.5 9.5L12 6l3.5 3.5M8.5 14.5L12 18l3.5-3.5"/>', tools: ['long', 'short'] },
   { key: 'brush', title: 'Freehand', icon: '<path d="M4 20l3.2-.9L18 8.3 15.7 6 5 16.8z"/><path d="M14 7l3 3"/>', tools: ['pencil', 'marker'] },
 ];
+// Tools name themselves short and say the rest in the tooltip ("Horizontal ray", "extends right only").
+function toolName(t) { return TOOL_META[t].title.split(' — ')[0]; }
 function _drawIconBtn(inner, cls, attrs) {
   return `<button class="draw-tool-btn ${cls}" type="button" ${attrs}>`
     + `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${inner}</svg></button>`;
 }
 function _toolBtn(t) {
   return _drawIconBtn(TOOL_META[t].icon, drawState.tool === t ? 'active' : '',
-    `title="${TOOL_META[t].title}" aria-label="${TOOL_META[t].title}" onclick="setDrawTool('${t}')"`);
+    `title="${TOOL_META[t].title}" aria-label="${toolName(t)}" aria-pressed="${drawState.tool === t}" data-focus-key="tool-${t}" onclick="setDrawTool('${t}')"`);
 }
 function _groupBtn(g) {
   const active = g.tools.includes(drawState.tool);
-  return `<button id="drawGroupBtn-${g.key}" class="draw-tool-btn has-flyout ${active ? 'active' : ''}" type="button" title="${g.title}" aria-label="${g.title}" onclick="toggleGroupFlyout('${g.key}',this)">`
+  return `<button id="drawGroupBtn-${g.key}" class="draw-tool-btn has-flyout ${active ? 'active' : ''}" type="button" title="${g.title}" aria-label="${g.title}${active ? `: ${toolName(drawState.tool)} active` : ''}" aria-haspopup="true" aria-expanded="false" data-focus-key="group-${g.key}" onclick="toggleGroupFlyout('${g.key}',this)">`
     + `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${g.icon}</svg></button>`;
 }
 function renderDrawToolbar() {
@@ -846,29 +848,31 @@ function renderDrawToolbar() {
   if (!bar) return;
   const symActive = drawState.tool === 'symbol' || drawState.tool === 'arrowup' || drawState.tool === 'arrowdown';
   const grp = k => TOOL_GROUPS.find(g => g.key === k);
+  const restoreFocus = keepFocusIn(bar);
   bar.innerHTML =
     _toolBtn('cursor') + _toolBtn('crosshair')
     + '<div class="draw-tool-sep"></div>'
     + _groupBtn(grp('lines')) + _groupBtn(grp('fib')) + _toolBtn('rect') + _groupBtn(grp('rr'))
     + _groupBtn(grp('brush')) + _toolBtn('text')
-    + `<button id="drawSymbolBtn" class="draw-tool-btn has-flyout ${symActive ? 'active' : ''}" type="button" title="Symbols & emojis — pick one to place" aria-label="Symbols and emojis" onclick="toggleSymbolFlyout(this)">`
+    + `<button id="drawSymbolBtn" class="draw-tool-btn has-flyout ${symActive ? 'active' : ''}" type="button" title="Symbols & emojis — pick one to place" aria-label="Symbols and emojis" aria-haspopup="true" aria-expanded="false" data-focus-key="symbols" onclick="toggleSymbolFlyout(this)">`
     + `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.7 14a4 4 0 0 0 6.6 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg></button>`
     + '<div class="draw-tool-sep"></div>'
     + _drawIconBtn('<path d="M6 4v6a6 6 0 0 0 12 0V4"/><path d="M3 4h6M15 4h6"/>', drawState.magnet ? 'active' : '',
-      `title="Magnet — lightly snap anchors to a nearby candle O/H/L/C" aria-label="Magnet snap" aria-pressed="${drawState.magnet}" onclick="toggleMagnet()"`)
+      `title="Magnet — lightly snap anchors to a nearby candle O/H/L/C" aria-label="Magnet snap" aria-pressed="${drawState.magnet}" data-focus-key="magnet" onclick="toggleMagnet()"`)
     + _drawIconBtn('<rect x="3" y="4" width="5" height="5" rx="1"/><rect x="3" y="13" width="5" height="5" rx="1"/><path d="M11 6.5h10M11 15.5h10"/>', drawState.objTree ? 'active' : '',
-      `title="Object tree — list & select every drawing" aria-label="Object tree" aria-pressed="${drawState.objTree}" onclick="toggleObjectTree()"`)
-    + `<button id="drawVisBtn" class="draw-tool-btn has-flyout ${(drawState.hideDrawings || (typeof bigChartState !== 'undefined' && bigChartState._indHidden)) ? 'active' : ''}" type="button" title="Visibility — hide drawings / indicators" aria-label="Visibility" onclick="toggleVisFlyout(this)">`
+      `title="Object tree — list & select every drawing" aria-label="Object tree" aria-pressed="${drawState.objTree}" data-focus-key="objtree" onclick="toggleObjectTree()"`)
+    + `<button id="drawVisBtn" class="draw-tool-btn has-flyout ${(drawState.hideDrawings || (typeof bigChartState !== 'undefined' && bigChartState._indHidden)) ? 'active' : ''}" type="button" title="Visibility — hide drawings / indicators" aria-label="Visibility" aria-haspopup="true" aria-expanded="false" data-focus-key="visibility" onclick="toggleVisFlyout(this)">`
     + `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>`
     + '<div class="draw-tool-sep"></div>'
     + _drawIconBtn('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', 'draw-action',
-      `title="Delete selected (Del)" aria-label="Delete selected" onclick="deleteSelectedDrawing()"`)
+      `title="Delete selected (Del)" aria-label="Delete selected" data-focus-key="delete" onclick="deleteSelectedDrawing()"`)
     // An eraser, not an ×: directly under the trash can an × read as "close this bar".
     + _drawIconBtn('<path d="M8.5 19.5 3.8 14.8a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l5.2 5.2a1.6 1.6 0 0 1 0 2.3L12.3 19.5"/><path d="M8.5 19.5H20"/><path d="m8.2 8.2 7.6 7.6"/>', 'draw-action',
-      `title="Clear all drawings on this contract (Undo in the notice)" aria-label="Clear all drawings" onclick="clearAllDrawings()"`)
+      `title="Clear all drawings on this contract (Undo in the notice)" aria-label="Clear all drawings" data-focus-key="clear" onclick="clearAllDrawings()"`)
     + '<div class="draw-tool-sep"></div>'
     + _drawIconBtn('<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13.5" r="3.2"/>', 'draw-action',
-      `title="Screenshot — download the chart as PNG" aria-label="Chart screenshot" onclick="exportChartScreenshot()"`);
+      `title="Screenshot — download the chart as PNG" aria-label="Chart screenshot" data-focus-key="screenshot" onclick="exportChartScreenshot()"`);
+  restoreFocus();
 }
 function toggleMagnet() {
   drawState.magnet = !drawState.magnet;
@@ -897,7 +901,7 @@ function toggleSymbolFlyout(btn) {
   fly.id = 'drawSymbolFlyout';
   fly.className = 'draw-symflyout';
   const shapes = Object.keys(SYMBOL_SHAPES).map(k =>
-    `<button class="draw-sym-btn" type="button" title="${SYMBOL_SHAPES[k].label}" onclick="pickSymbol('${k}')">`
+    `<button class="draw-sym-btn" type="button" title="${SYMBOL_SHAPES[k].label}" aria-label="${SYMBOL_SHAPES[k].label}" onclick="pickSymbol('${k}')">`
     + `<svg viewBox="0 0 24 24" width="18" height="18" fill="${SYMBOL_SHAPES[k].fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${_symbolPreviewPath(k)}</svg></button>`).join('');
   const emojis = SYMBOL_EMOJIS.map(e => `<button class="draw-sym-emoji" type="button" onclick="pickEmoji('${e}')">${e}</button>`).join('');
   fly.innerHTML = `<div class="draw-sym-head">Shapes</div><div class="draw-sym-grid">${shapes}</div>`
@@ -907,8 +911,9 @@ function toggleSymbolFlyout(btn) {
   const fw = fly.offsetWidth, fh = fly.offsetHeight;
   fly.style.left = Math.min(r.right + 6, window.innerWidth - fw - 8) + 'px';
   fly.style.top = Math.max(8, Math.min(r.top, window.innerHeight - fh - 8)) + 'px';
+  openFlyout(fly, '#drawSymbolBtn', closeSymbolFlyout);
 }
-function closeSymbolFlyout() { const f = document.getElementById('drawSymbolFlyout'); if (f) f.remove(); }
+function closeSymbolFlyout() { removeFlyout('drawSymbolFlyout', '#drawSymbolBtn'); }
 function pickSymbol(k) { drawState.symbol = { sym: k }; closeSymbolFlyout(); setDrawTool('symbol'); }
 function pickEmoji(e) { drawState.symbol = { emoji: e }; closeSymbolFlyout(); setDrawTool('symbol'); }
 
@@ -921,14 +926,18 @@ function toggleGroupFlyout(key, btn) {
   const fly = document.createElement('div');
   fly.id = 'drawGroupFlyout'; fly.className = 'draw-symflyout draw-groupflyout'; fly.dataset.key = key;
   fly.innerHTML = `<div class="draw-sym-head">${grp.title}</div>`
-    + grp.tools.map(t => `<button class="draw-group-opt${drawState.tool === t ? ' active' : ''}" type="button" onclick="pickGroupTool('${t}')">`
-      + `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${TOOL_META[t].icon}</svg><span>${TOOL_META[t].title}</span></button>`).join('');
+    + grp.tools.map(t => `<button class="draw-group-opt${drawState.tool === t ? ' active' : ''}" type="button" title="${TOOL_META[t].title}" onclick="pickGroupTool('${t}')">`
+      + `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${TOOL_META[t].icon}</svg><span>${toolName(t)}</span></button>`).join('');
   document.body.appendChild(fly);
   const r = btn.getBoundingClientRect(), fw = fly.offsetWidth, fh = fly.offsetHeight;
   fly.style.left = Math.min(r.right + 6, window.innerWidth - fw - 8) + 'px';
   fly.style.top = Math.max(8, Math.min(r.top, window.innerHeight - fh - 8)) + 'px';
+  openFlyout(fly, `#drawGroupBtn-${key}`, closeGroupFlyout);
 }
-function closeGroupFlyout() { const f = document.getElementById('drawGroupFlyout'); if (f) f.remove(); }
+function closeGroupFlyout() {
+  const f = document.getElementById('drawGroupFlyout');
+  if (f) removeFlyout('drawGroupFlyout', `#drawGroupBtn-${f.dataset.key}`);
+}
 function pickGroupTool(t) { closeGroupFlyout(); setDrawTool(t); }
 
 // ── visibility flyout: hide all drawings and/or all indicators (TradingView-style) ──
@@ -955,22 +964,26 @@ function setIndicatorsHidden(hide) {
   if (typeof renderBigChartTaBar === 'function') renderBigChartTaBar();   // dim/undim the TA chips
 }
 function toggleVisFlyout(btn) { if (document.getElementById('drawVisFlyout')) { closeVisFlyout(); return; } _renderVisFlyout(btn); }
-function closeVisFlyout() { const f = document.getElementById('drawVisFlyout'); if (f) f.remove(); }
+function closeVisFlyout() { removeFlyout('drawVisFlyout', '#drawVisBtn'); }
 function _renderVisFlyout(btn) {
   const ref = btn || document.getElementById('drawVisBtn');
-  const old = document.getElementById('drawVisFlyout'); if (old) old.remove();
+  const old = document.getElementById('drawVisFlyout');
+  const focusKey = old && old.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  if (old) old.remove();
   if (!ref) return;
   const dHidden = !!drawState.hideDrawings, iHidden = indicatorsHidden();
   const fly = document.createElement('div');
   fly.id = 'drawVisFlyout'; fly.className = 'draw-symflyout draw-visflyout';
   fly.innerHTML = `<div class="draw-sym-head">Visibility</div>`
-    + `<button class="draw-vis-opt${dHidden ? ' off' : ''}" type="button" onclick="visToggleDrawings()">${_eyeSvg(!dHidden)}<span>Drawings</span></button>`
-    + `<button class="draw-vis-opt${iHidden ? ' off' : ''}" type="button" onclick="visToggleIndicators()">${_eyeSvg(!iHidden)}<span>Indicators</span></button>`
-    + `<div class="draw-vis-both"><button class="draw-ctx-btn" type="button" onclick="visSetBoth(true)">Hide both</button><button class="draw-ctx-btn" type="button" onclick="visSetBoth(false)">Show all</button></div>`;
+    + `<button class="draw-vis-opt${dHidden ? ' off' : ''}" type="button" aria-pressed="${!dHidden}" data-focus-key="vis-draw" onclick="visToggleDrawings()">${_eyeSvg(!dHidden)}<span>Drawings</span></button>`
+    + `<button class="draw-vis-opt${iHidden ? ' off' : ''}" type="button" aria-pressed="${!iHidden}" data-focus-key="vis-ind" onclick="visToggleIndicators()">${_eyeSvg(!iHidden)}<span>Indicators</span></button>`
+    + `<div class="draw-vis-both"><button class="draw-ctx-btn" type="button" data-focus-key="vis-hide" onclick="visSetBoth(true)">Hide both</button><button class="draw-ctx-btn" type="button" data-focus-key="vis-show" onclick="visSetBoth(false)">Show all</button></div>`;
   document.body.appendChild(fly);
   const r = ref.getBoundingClientRect(), fw = fly.offsetWidth, fh = fly.offsetHeight;
   fly.style.left = Math.min(r.right + 6, window.innerWidth - fw - 8) + 'px';
   fly.style.top = Math.max(8, Math.min(r.top, window.innerHeight - fh - 8)) + 'px';
+  openFlyout(fly, '#drawVisBtn', closeVisFlyout);
+  if (focusKey) fly.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
 }
 function visToggleDrawings() { drawState.hideDrawings = !drawState.hideDrawings; renderDrawToolbar(); repaintChartForDrawings(); _renderVisFlyout(); }
 function visToggleIndicators() { setIndicatorsHidden(!indicatorsHidden()); renderDrawToolbar(); repaintChartForDrawings(); _renderVisFlyout(); }
@@ -990,15 +1003,17 @@ function _restoreDrawings(key, removed, atIndex) {
   saveDrawingsForKey(key, list);
   repaintChartForDrawings();
 }
-function deleteSelectedDrawing() {
+function deleteSelectedDrawing() { deleteDrawingById(drawState.selectedId); }
+// The Delete key, the edit menu and the object list all end here, so each offers the same Undo.
+function deleteDrawingById(id) {
   const key = currentDrawKey();
-  if (!key || !drawState.selectedId) return;
+  if (!key || !id) return;
   const before = drawingsForKey(key);
-  const at = before.findIndex(d => d.id === drawState.selectedId);
+  const at = before.findIndex(d => d.id === id);
   if (at < 0) return;
   const removed = before[at];
   saveDrawingsForKey(key, before.filter((d, i) => i !== at));
-  drawState.selectedId = null;
+  if (drawState.selectedId === id) drawState.selectedId = null;
   repaintChartForDrawings();
   appNotice('Drawing deleted.', UNDO_NOTICE_MS, { label: 'Undo', run: () => _restoreDrawings(key, [removed], at) });
 }
@@ -1079,15 +1094,18 @@ function renderObjectTree() {
   }
   // Newest on top (drawing order is append; reverse so the latest is first, like a layer stack).
   html += items.slice().reverse().map(d => {
-    const label = objTreeLabel(d);
-    return '<div class="objtree-row' + (d.id === drawState.selectedId ? ' selected' : '') + '" '
-      + `onclick="selectDrawing('${d.id}')" title="${label}">`
+    const label = esc(objTreeLabel(d));   // a text mark carries what the user typed
+    const on = d.id === drawState.selectedId;
+    return `<div class="objtree-row${on ? ' selected' : ''}">`
+      + `<button class="objtree-pick" type="button" aria-pressed="${on}" data-focus-key="obj-${d.id}" title="${label}" onclick="selectDrawing('${d.id}')">`
       + '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (OBJ_TREE_ICONS[d.type] || '') + '</svg>'
-      + '<span class="objtree-label">' + label + '</span>'
-      + `<button class="objtree-del" type="button" title="Delete" onclick="event.stopPropagation();deleteDrawingById('${d.id}')">×</button>`
+      + '<span class="objtree-label">' + label + '</span></button>'
+      + `<button class="objtree-del" type="button" title="Delete" aria-label="Delete ${label}" onclick="deleteDrawingById('${d.id}')">×</button>`
       + '</div>';
   }).join('');
+  const restoreFocus = keepFocusIn(panel);
   panel.innerHTML = html;
+  restoreFocus();
 }
 function selectDrawing(id) {
   drawState.tool = 'cursor';        // selection is only meaningful with the cursor (shows handles)
@@ -1095,26 +1113,13 @@ function selectDrawing(id) {
   renderDrawToolbar();
   repaintChartForDrawings();
 }
-function deleteDrawingById(id) {
-  const key = currentDrawKey();
-  if (!key) return;
-  saveDrawingsForKey(key, drawingsForKey(key).filter(d => d.id !== id));
-  if (drawState.selectedId === id) drawState.selectedId = null;
-  repaintChartForDrawings();
-}
-
 // ── right-click edit menu: per-drawing color / thickness / line style / delete ──
-// Preset palette: 8 hue families × 6 shades + 6 neutrals (54 swatches); the custom picker covers the rest.
+// Ten named colours, readable on both chart grounds except the two neutrals made for one of them;
+// Custom covers the rest. The 54-swatch palette before it pushed thickness, style and label below
+// the fold of the menu, and a screen reader read hex codes.
 const DRAW_COLORS = [
-  '#fca5a5', '#f87171', '#ef4444', '#dc2626', '#b91c1c', '#991b1b',  // red
-  '#fdba74', '#fb923c', '#f97316', '#ea580c', '#c2410c', '#9a3412',  // orange
-  '#fcd34d', '#fbbf24', '#f59e0b', '#d97706', '#b45309', '#92400e',  // amber
-  '#86efac', '#4ade80', '#22c55e', '#16a34a', '#15803d', '#166534',  // green
-  '#5eead4', '#2dd4bf', '#14b8a6', '#0d9488', '#0f766e', '#115e59',  // teal
-  '#93c5fd', '#60a5fa', '#3b82f6', '#2563eb', '#1d4ed8', '#1e40af',  // blue
-  '#d8b4fe', '#c084fc', '#a855f7', '#9333ea', '#7e22ce', '#6b21a8',  // purple
-  '#f9a8d4', '#f472b6', '#ec4899', '#db2777', '#be185d', '#9d174d',  // pink
-  '#ffffff', '#e5e7eb', '#94a3b8', '#64748b', '#334155', '#111827',  // neutrals
+  ['#ef4444', 'Red'], ['#f97316', 'Orange'], ['#f59e0b', 'Amber'], ['#16a34a', 'Green'], ['#0d9488', 'Teal'],
+  ['#2563eb', 'Blue'], ['#a855f7', 'Purple'], ['#64748b', 'Grey'], ['#111827', 'Black'], ['#ffffff', 'White'],
 ];
 let _drawCtxId = null, _drawCtxX = 0, _drawCtxY = 0, _drawCtxFibEdit = null, _drawCtxTextEdit = null;   // _drawCtxTextEdit: id whose text field is open
 
@@ -1142,18 +1147,18 @@ function _renderDrawContextMenu() {
   const st = d.style || {};
   const textField = (what) => `<div class="draw-ctx-row"><input type="text" class="draw-ctx-textinput" id="drawCtxText" value="${esc(draftValue != null ? draftValue : (d.text || ''))}" placeholder="${what}" aria-label="${what}" autocomplete="off" onkeydown="drawCtxTextKey(event,'${id}')"><button class="draw-ctx-btn" type="button" onclick="drawCtxSaveText('${id}')">Save</button></div>`;
   const cur = (st.color || '').toLowerCase();
-  const swatches = DRAW_COLORS.map(c =>
-    `<button class="draw-ctx-swatch${cur === c.toLowerCase() ? ' active' : ''}" style="background:${c}" title="${c}" onclick="drawCtxSetColor('${id}','${c}')"></button>`).join('');
+  const swatches = DRAW_COLORS.map(([c, name]) =>
+    `<button class="draw-ctx-swatch${cur === c ? ' active' : ''}" type="button" style="background:${c}" title="${name}" aria-label="${name}" onclick="drawCtxSetColor('${id}','${c}')"></button>`).join('');
   const widthBtns = [1, 2, 3].map(w =>
     `<button class="draw-ctx-btn${(st.width || 0) === w ? ' active' : ''}" type="button" onclick="drawCtxSetWidth('${id}',${w})">${w}px</button>`).join('');
   const menu = document.createElement('div');
   menu.id = 'drawContextMenu';
   menu.className = 'draw-ctx';
   menu.innerHTML =
-    `<div class="draw-ctx-title">${objTreeLabel(d)}</div>`
+    `<div class="draw-ctx-title">${esc(objTreeLabel(d))}</div>`
     + `<div class="draw-ctx-section">Color</div>`
     + `<div class="draw-ctx-colors">${swatches}</div>`
-    + `<div class="draw-ctx-customrow"><label class="draw-ctx-custom" title="Custom color"><input type="color" value="${st.color || '#ef9412'}" onchange="drawCtxSetColor('${id}', this.value)"></label><span class="draw-ctx-customlbl">Custom…</span></div>`
+    + `<label class="draw-ctx-customrow"><span class="draw-ctx-custom"><input type="color" value="${st.color || '#ef9412'}" onchange="drawCtxSetColor('${id}', this.value)"></span><span class="draw-ctx-customlbl">Custom…</span></label>`
     + `<div class="draw-ctx-section">Thickness</div>`
     + `<div class="draw-ctx-row">${widthBtns}</div>`
     + `<div class="draw-ctx-section">Style</div>`

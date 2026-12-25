@@ -10,8 +10,9 @@ const SETTINGS_COLOR_GROUPS = [
   ['Surface', [['--chart-bg', 'Background'], ['--chart-grid', 'Grid'], ['--chart-grid-soft', 'Grid (soft)'], ['--chart-axis', 'Axis'], ['--chart-text', 'Text']]],
   ['Candles', [['--chart-bull', 'Bull'], ['--chart-bull-wick', 'Bull wick'], ['--chart-bear', 'Bear'], ['--chart-bear-wick', 'Bear wick']]],
   ['Volume', [['--chart-volume', 'Volume'], ['--chart-volume-bull', 'Volume bull'], ['--chart-volume-bear', 'Volume bear']]],
-  ['Open Interest', [['--chart-oi', 'OI'], ['--chart-oi-cftc', 'OI CFTC'], ['--chart-oi-cme', 'OI CME'], ['--chart-oi-yf', 'OI yfinance']]],
-  ['Other', [['--chart-spread', 'Spread'], ['--chart-trend', 'Trend line']]],
+  ['Open Interest', [['--chart-oi', 'OI line'], ['--chart-oi-cftc', 'OI report points']]],
+  ['Calendar spread', [['--chart-spread-premium', 'Above zero'], ['--chart-spread-discount', 'At or below zero']]],
+  ['Other', [['--chart-trend', 'Trend line']]],
 ];
 
 // Style options: [key, label, [value, label]...]
@@ -122,7 +123,7 @@ function settingsMiniPreview(colors, style) {
       grid += `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="${col('--chart-axis')}" stroke-width="1" stroke-dasharray="2,4" opacity="${op}"/>`;
     }
   }
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="xMidYMid meet"><rect x="0" y="0" width="${W}" height="${H}" fill="${bg}"/>${grid}${body}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Sample candles in this layout"><rect x="0" y="0" width="${W}" height="${H}" fill="${bg}"/>${grid}${body}</svg>`;
 }
 
 // Renders the tab. The typeof guards keep it runnable even when a render function is
@@ -132,6 +133,7 @@ function openSettings() {
   if (typeof renderSettingsLayouts === 'function') renderSettingsLayouts();
   if (typeof renderSettingsTimezone === 'function') renderSettingsTimezone();
   if (typeof renderSettingsDrawings === 'function') renderSettingsDrawings();
+  renderSettingsShortcuts();
   if (typeof renderSettingsBackup === 'function') renderSettingsBackup();
   if (typeof renderSettingsUpdates === 'function') {         // update.js
     renderSettingsUpdates();
@@ -156,7 +158,7 @@ function renderSettingsLayouts() {
   const style = settingsCurrentStyle(preset);
 
   const themeTabs = ['light', 'dark'].map(th =>
-    `<button type="button" class="set-seg${th === theme ? ' active' : ''}" onclick="setSettingsEditTheme('${th}')">${th === 'light' ? 'Light' : 'Dark'}</button>`).join('');
+    `<button type="button" class="ctrl-btn${th === theme ? ' active' : ''}" onclick="setSettingsEditTheme('${th}')">${th === 'light' ? 'Light' : 'Dark'}</button>`).join('');
 
   const presetOpts = t.presets.map(p =>
     `<option value="${esc(p.id)}"${p.id === preset.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
@@ -173,15 +175,15 @@ function renderSettingsLayouts() {
     `</select></label>`).join('');
 
   host.innerHTML =
-    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Chart Layouts</div><div class="set-card-sub">Colors &amp; style per theme · "Standard" is always available</div></div>` +
-    `<div class="set-themetabs"><span class="set-themetabs-label">Edit the layout for</span>${themeTabs}</div>` +
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Chart Layouts</div><div class="set-card-sub">Colors &amp; style per theme</div></div>` +
+    `<div class="set-themetabs"><span class="set-themetabs-label">Edit the layout for</span><div class="ctrl-group" role="group" aria-label="Theme to edit">${themeTabs}</div></div>` +
     `<div class="set-presetbar">` +
       `<select class="set-presetsel" aria-label="Chart layout" onchange="selectPreset(this.value)">${presetOpts}</select>` +
       `<button type="button" class="set-btn" onclick="newPreset()">New</button>` +
       `<button type="button" class="set-btn" onclick="renamePreset()"${builtin ? ' disabled' : ''}>Rename</button>` +
       `<button type="button" class="set-btn set-btn-danger" onclick="deletePreset()"${builtin ? ' disabled' : ''}>Delete</button>` +
     `</div>` +
-    (builtin ? `<div class="set-hint">"Standard" is read-only. Use "New" to create your own layout.</div>` : '') +
+    (builtin ? `<div class="set-hint">${lineIcon('lock')}${esc(preset.name)} is read-only. Use New to make a copy you can edit.</div>` : '') +
     `<div class="set-editor">` +
       `<div class="set-colors">${colorGrid}<div class="set-styles">${styleCtrls}</div></div>` +
       `<div class="set-preview"><div class="set-preview-h">Preview (${theme === 'light' ? 'Light' : 'Dark'})</div>${settingsMiniPreview(colors, style)}</div>` +
@@ -310,13 +312,13 @@ function renderSettingsAppearance() {
   if (!host) return;
   const mode = (typeof getThemeMode === 'function') ? getThemeMode() : 'light';
   const seg = [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']].map(([m, l]) =>
-    `<button type="button" class="set-seg${m === mode ? ' active' : ''}" onclick="setSettingsThemeMode('${m}')">${l}</button>`).join('');
+    `<button type="button" class="ctrl-btn${m === mode ? ' active' : ''}" onclick="setSettingsThemeMode('${m}')">${l}</button>`).join('');
   const note = mode === 'system'
     ? `<div class="set-hint">Following system (currently ${currentTheme() === 'dark' ? 'Dark' : 'Light'}).</div>`
     : '';
   host.innerHTML =
     `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2">Appearance</div><div class="set-card-sub">Light, dark, or follow your system</div></div>` +
-    `<div class="set-themetabs">${seg}</div>` + note;
+    `<div class="set-themetabs"><div class="ctrl-group" role="group" aria-label="Theme">${seg}</div></div>` + note;
 }
 
 function setSettingsThemeMode(mode) {
@@ -353,6 +355,30 @@ function setSettingsDrawExtendRight(on) {
 }
 
 // ── Backup: export / import all settings as a JSON file ──
+// Every key the app listens to, in one place, and the switch for the ones a single press triggers
+// (WCAG 2.1.4: speech input types letters, and a stray t switched the theme).
+const SETTINGS_SHORTCUTS = [
+  ['1 – 8', 'Open a tab, in the order of the bar above', true],
+  ['t', 'Switch light / dark', true],
+  ['/', 'Search markets', true],
+  ['?', 'Open this list', true],
+  ['Cmd/Ctrl + Z', 'Undo, while a notice offers it'],
+  ['Arrow keys, Home, End', 'Move through the market list or an open menu'],
+  ['Delete', 'Delete the selected drawing (Charts)'],
+  ['Esc', 'Close a menu, clear a selection, leave a field'],
+];
+function renderSettingsShortcuts() {
+  const host = document.getElementById('settingsShortcuts');
+  if (!host) return;
+  const on = singleKeysOn();
+  host.innerHTML =
+    `<div class="set-card-h"><div class="set-card-title" role="heading" aria-level="2" tabindex="-1">Keyboard</div><div class="set-card-sub">Shortcuts on every tab</div></div>` +
+    `<dl class="set-keys">${SETTINGS_SHORTCUTS.map(([k, what, single]) =>
+      `<dt${single && !on ? ' class="off"' : ''}><kbd>${esc(k)}</kbd></dt><dd${single && !on ? ' class="off"' : ''}>${esc(what)}</dd>`).join('')}</dl>` +
+    `<label class="set-checkrow"><input type="checkbox"${on ? ' checked' : ''} onchange="setSingleKeys(this.checked); renderSettingsShortcuts(); document.querySelector('#settingsShortcuts input').focus();">` +
+    `<span>Single-key shortcuts (1 – 8, t, /, ?)</span></label>`;
+}
+
 function renderSettingsBackup() {
   const host = document.getElementById('settingsBackup');
   if (!host) return;
@@ -371,6 +397,7 @@ function exportSettings() {
     themeMode: (typeof getThemeMode === 'function') ? getThemeMode() : 'system',
     timezone: (typeof getTimezone === 'function') ? getTimezone() : 'auto',
     drawExtendRight: (typeof getDrawExtendRightDefault === 'function') ? getDrawExtendRightDefault() : false,
+    singleKeys: singleKeysOn(),
     presets: loadPresetStore(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -407,6 +434,7 @@ function importSettings() {
       savePresetStore(data.presets);
       // Optional field: files written before this setting existed simply leave it off.
       if (typeof setDrawExtendRightDefault === 'function') setDrawExtendRightDefault(!!data.drawExtendRight);
+      setSingleKeys(data.singleKeys !== false);   // also optional: on unless the file says off
       if (typeof setTimezone === 'function') setTimezone(data.timezone || 'auto');
       if (typeof initHeaderClock === 'function') initHeaderClock();
       settingsEditTheme = null;   // re-default the layout editor to the (possibly new) active theme

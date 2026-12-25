@@ -178,6 +178,7 @@ function buildExportSvg(kind = null) {
   // Remove the interactive crosshair layer if present.
   svg.querySelectorAll('.chart-crosshair-layer').forEach(el => el.remove());
   svg.querySelectorAll('.chart-live-dot').forEach(el => el.remove());
+  svg.querySelectorAll('.chart-draw-handle, .chart-draw-preview').forEach(el => el.remove());
 
   const vb = (svg.getAttribute('viewBox') || '0 0 1000 600').split(/\s+/).map(Number);
   const w = vb[2] || 1000;
@@ -268,13 +269,16 @@ function svgOpacity(el) {
 function applyStrokeStyle(ctx, el) {
   const stroke = svgPaint(el, 'stroke', null);
   if (!stroke) return false;
+  const css = window.getComputedStyle(el);
   ctx.strokeStyle = stroke;
-  ctx.lineWidth = parseNum(el.getAttribute('stroke-width') || window.getComputedStyle(el).strokeWidth, 1);
-  ctx.lineCap = el.getAttribute('stroke-linecap') || 'butt';
-  ctx.lineJoin = el.getAttribute('stroke-linejoin') || 'miter';
-  const dash = el.getAttribute('stroke-dasharray') || window.getComputedStyle(el).strokeDasharray;
+  ctx.lineWidth = parseNum(el.getAttribute('stroke-width') || css.strokeWidth, 1);
+  ctx.lineCap = el.getAttribute('stroke-linecap') || css.strokeLinecap || 'butt';
+  ctx.lineJoin = el.getAttribute('stroke-linejoin') || css.strokeLinejoin || 'miter';
+  const dash = el.getAttribute('stroke-dasharray') || css.strokeDasharray;
   if (dash && dash !== 'none') {
-    ctx.setLineDash(dash.split(/[,\s]+/).map(Number).filter(Number.isFinite));
+    // parseFloat, not Number: the computed value carries units ("5px, 3px"), and Number() turned
+    // every dash set in CSS or an inline style into NaN, so those lines were exported solid.
+    ctx.setLineDash(dash.split(/[,\s]+/).map(Number.parseFloat).filter(Number.isFinite));
   } else {
     ctx.setLineDash([]);
   }
@@ -286,6 +290,26 @@ function applyFillStyle(ctx, el, fallback = null) {
   if (!fill) return false;
   ctx.fillStyle = fill;
   return true;
+}
+
+// `fill-opacity` / `stroke-opacity` fade one half of a shape, so svgOpacity (the whole element)
+// cannot carry them: each paint call gets its own. Without this the Charts tab's zones, 8-14 %
+// fills set in styles.css, came out of the PNG export as solid blocks over the candles.
+function withPaintOpacity(ctx, el, prop, paint) {
+  const alpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha * parseNum(window.getComputedStyle(el)[prop], 1);
+  paint();
+  ctx.globalAlpha = alpha;
+}
+
+function fillSvgShape(ctx, el, path = null) {
+  if (!applyFillStyle(ctx, el, null)) return;
+  withPaintOpacity(ctx, el, 'fillOpacity', () => path ? ctx.fill(path) : ctx.fill());
+}
+
+function strokeSvgShape(ctx, el, path = null) {
+  if (!applyStrokeStyle(ctx, el)) return;
+  withPaintOpacity(ctx, el, 'strokeOpacity', () => path ? ctx.stroke(path) : ctx.stroke());
 }
 
 function applySvgTransform(ctx, el) {
@@ -307,16 +331,15 @@ function drawSvgRect(ctx, el) {
   } else {
     ctx.rect(x, y, w, h);
   }
-  if (applyFillStyle(ctx, el, null)) ctx.fill();
-  if (applyStrokeStyle(ctx, el)) ctx.stroke();
+  fillSvgShape(ctx, el);
+  strokeSvgShape(ctx, el);
 }
 
 function drawSvgLine(ctx, el) {
-  if (!applyStrokeStyle(ctx, el)) return;
   ctx.beginPath();
   ctx.moveTo(parseNum(el.getAttribute('x1')), parseNum(el.getAttribute('y1')));
   ctx.lineTo(parseNum(el.getAttribute('x2')), parseNum(el.getAttribute('y2')));
-  ctx.stroke();
+  strokeSvgShape(ctx, el);
 }
 
 function drawSvgCircle(ctx, el) {
@@ -324,8 +347,8 @@ function drawSvgCircle(ctx, el) {
   if (r <= 0) return;
   ctx.beginPath();
   ctx.arc(parseNum(el.getAttribute('cx')), parseNum(el.getAttribute('cy')), r, 0, Math.PI * 2);
-  if (applyFillStyle(ctx, el, null)) ctx.fill();
-  if (applyStrokeStyle(ctx, el)) ctx.stroke();
+  fillSvgShape(ctx, el);
+  strokeSvgShape(ctx, el);
 }
 
 function drawSimpleSvgPath(ctx, d) {
@@ -374,12 +397,12 @@ function drawSvgPath(ctx, el) {
   ctx.beginPath();
   try {
     const path = new Path2D(d);
-    if (applyFillStyle(ctx, el, null)) ctx.fill(path);
-    if (applyStrokeStyle(ctx, el)) ctx.stroke(path);
+    fillSvgShape(ctx, el, path);
+    strokeSvgShape(ctx, el, path);
   } catch (_) {
     drawSimpleSvgPath(ctx, d);
-    if (applyFillStyle(ctx, el, null)) ctx.fill();
-    if (applyStrokeStyle(ctx, el)) ctx.stroke();
+    fillSvgShape(ctx, el);
+    strokeSvgShape(ctx, el);
   }
 }
 
@@ -395,7 +418,8 @@ function drawSvgText(ctx, el) {
   ctx.textAlign = anchor === 'middle' ? 'center' : (anchor === 'end' ? 'right' : 'left');
   ctx.textBaseline = 'alphabetic';
   if (applyFillStyle(ctx, el, '#0f172a')) {
-    ctx.fillText(text, parseNum(el.getAttribute('x')), parseNum(el.getAttribute('y')));
+    withPaintOpacity(ctx, el, 'fillOpacity',
+      () => ctx.fillText(text, parseNum(el.getAttribute('x')), parseNum(el.getAttribute('y'))));
   }
 }
 
@@ -435,6 +459,8 @@ function drawSvgNode(ctx, node) {
   // The live dot too, as buildExportSvg already removes it: it pulses (SMIL opacity 1 -> 0.2), and
   // the computed opacity read below put it into each PNG at whatever phase the export caught.
   if (cls.includes('chart-crosshair-layer') || cls.includes('chart-hit-zone') || cls.includes('chart-live-dot')) return;
+  // Editing aids, not part of the picture: a drawing stays selected right after it is drawn.
+  if (cls.includes('chart-draw-handle') || cls.includes('chart-draw-preview')) return;
   // Only what the browser actually paints. The measure tool's layer sits in every chart at
   // display:none, and its two circles carry no cx/cy (so 0,0) and no fill (so black): drawn
   // anyway, they put a black dot in the plot's top-left corner of every PNG, bot cards included.
@@ -740,7 +766,8 @@ let chartState = {
   showOiSeasonal: false,  // OI seasonal overlay: opt-in, and `=== true` everywhere so card mode never draws it
   chartMode: 'continuous',
   contractSymbol: null,
-  contractLabel: null
+  contractLabel: null,
+  closeBasis: readCloseBasis('overview')   // 'settle' | 'last' — see "Close: Settle | Last trade"
 };
 
 // Pane geometry below the price pane. Shared by loadChart and the maximized Charts tab
@@ -769,17 +796,80 @@ function paneShowsOiCot(interval) {
 // Total height reserved below the price pane for the active toggles/interval. Mirrors the
 // pane stacking in loadChart so the Charts tab can size its maximized price pane to leave
 // exactly this much room. `state` is a chartState-shaped object (reads showVolume/showSpread/interval).
-function panesHeight(state) {
+// `k` scales the pane heights (not the gaps, which hold the 10px headings): see fitOverviewChart.
+function panesHeight(state, k = 1) {
   let h = 0;
-  if (state.showVolume) h += PANE_H.volume + PANE_GAP;
-  // OI and COT default on (Futures tab has no flags → undefined !== false → both shown); the
-  // Charts tab can turn each off independently via its OI / COT toggles (bigChartState.showOi/showCot).
+  if (state.showVolume) h += Math.round(PANE_H.volume * k) + PANE_GAP;
+  // OI and COT default on (the Futures tab's flags start undefined, and undefined !== false);
+  // both tabs can turn each off through their Panes control.
   const oiCotOk = paneShowsOiCot(state.interval);
-  if (oiCotOk && state.showOi !== false) h += PANE_H.oi + PANE_GAP;
-  if (oiCotOk && state.showCot !== false) h += PANE_H.cot + PANE_GAP;
-  if (state.showSpread) h += PANE_H.spread + PANE_GAP;
+  if (oiCotOk && state.showOi !== false) h += Math.round(PANE_H.oi * k) + PANE_GAP;
+  if (oiCotOk && state.showCot !== false) h += Math.round(PANE_H.cot * k) + PANE_GAP;
+  if (state.showSpread) h += Math.round(PANE_H.spread * k) + PANE_GAP;
   h += taPaneCount(state) * (PANE_H_TA + PANE_GAP);
   return h;
+}
+
+// ── The Futures chart fills the window ──
+// The whole chart card (head, controls, price, every pane that is on, legend) ends at the bottom
+// of the window; the forward curve starts below the fold. Until 2026-12-25 the price pane was 38%
+// of the chart's WIDTH and nothing read the window's height, so the panes fell out of it: the
+// spread by 112px at 2560x1329 and by 375px at 1536x730.
+// The price pane takes what the panes leave. When that is less than FIT_PRICE_COMFORT the panes
+// give way first, down to FIT_PANE_MIN of their height, then the price pane down to FIT_PRICE_MIN.
+// Below that the page scrolls: a chart squeezed further could not be read.
+// Never in card mode: a card's proportions follow the column's width, and the bot's PNGs with them.
+const FIT_PRICE_COMFORT = 220;
+const FIT_PRICE_MIN = 160;
+const FIT_PANE_MIN = 0.65;
+const FIT_BOTTOM_GAP = 12;       // page background left visible under the card
+const CHART_SVG_CHROME = 30;     // the SVG's own top padding (8) and date axis (22)
+// What surrounds the SVG, in px: `above` from the top of the page, `below` to the card's edge.
+// Measured off the last render (the control row, the 3/3 strip and the legend all wrap by width);
+// the numbers here only serve the first paint, which corrects itself.
+let _overviewChrome = { above: 294, below: 56 };
+let _overviewFit = null;         // what the chart on screen was drawn with
+
+function fitOverviewChart() {
+  if (document.body.classList.contains('card-mode')) return null;
+  // clientHeight, not innerHeight: Windows' horizontal scrollbar takes real height.
+  const room = document.documentElement.clientHeight - _overviewChrome.above - _overviewChrome.below
+    - FIT_BOTTOM_GAP - CHART_SVG_CHROME;
+  const full = panesHeight(chartState), least = panesHeight(chartState, 0);   // least = the gaps alone
+  const k = full > least
+    ? Math.max(FIT_PANE_MIN, Math.min(1, (room - FIT_PRICE_COMFORT - least) / (full - least)))
+    : 1;
+  return { priceH: Math.max(FIT_PRICE_MIN, Math.floor(room - panesHeight(chartState, k))), paneScale: k };
+}
+
+// Re-measure around the drawn SVG. True when the chart on screen no longer fits what it measured.
+function overviewFitChanged() {
+  const body = document.getElementById('chartBody');
+  const svg = body && body.querySelector('.chart-svg-wrap svg');
+  const card = body && body.closest('.chart-card');
+  if (!svg || !card || !body.offsetParent || document.body.classList.contains('card-mode')) return false;
+  const r = svg.getBoundingClientRect();
+  _overviewChrome = { above: r.top + window.scrollY, below: card.getBoundingClientRect().bottom - r.bottom };
+  const fit = fitOverviewChart();
+  return !_overviewFit || Math.abs(fit.priceH - _overviewFit.priceH) > 1
+    || Math.abs(fit.paneScale - _overviewFit.paneScale) > 0.01;
+}
+
+// For whoever changes the height above the chart without redrawing it (the 3/3 strip).
+function refitOverviewChart() {
+  const cfg = getCurrentCfg();
+  if (cfg && overviewFitChanged()) loadChart(cfg);
+}
+
+// A contract count on a pane's axis, in the unit its largest value asks for: millions from one
+// million (as the crosshair writes them), thousands, and whole contracts for a thin market, whose
+// "0K" said nothing. The cards keep thousands throughout.
+function fmtPaneAxis(v, ref) {
+  const max = Math.abs(ref);
+  if (v === 0 && !_isCardMode()) return '0';
+  if (_isCardMode() || (max < 1e6 && max >= 1e4)) return `${(v / 1000).toFixed(0)}K`;
+  if (max >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+  return Math.round(v).toLocaleString('en-US');
 }
 
 // ── Technical-indicator SVG render helpers (Charts tab). Pure string builders that read the
@@ -843,7 +933,7 @@ function _renderTaPane(ind, data, geo) {
     if (rf.value < lo || rf.value > hi) return;
     const y = yFn(rf.value).toFixed(1);
     svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${axis}" stroke-width="1" stroke-dasharray="2,4" opacity="0.6"/>`
-      + `<text x="${W - padR + 5}" y="${(+y + 3).toFixed(1)}" font-size="9" fill="${txt}" font-family="Geist, system-ui, sans-serif">${rf.label}</text>`;
+      + `<text x="${W - padR + 5}" y="${(+y + 3).toFixed(1)}" font-size="10" fill="${txt}" font-family="Geist, system-ui, sans-serif">${rf.label}</text>`;
   });
   if (data.zero) {
     const zy = yFn(0).toFixed(1);
@@ -867,10 +957,12 @@ function _renderTaPane(ind, data, geo) {
   // Auto-scaled panes (MACD/ATR) label their own hi/lo at the right axis; fixed 0–100 panes
   // (RSI/Stoch) rely on the ref-line labels instead.
   if (!data.domain) {
-    svg += `<text x="${W - padR + 5}" y="${(top + 8).toFixed(1)}" font-size="9" fill="${txt}" font-family="Geist, system-ui, sans-serif">${hi.toFixed(pdec)}</text>`
-      + `<text x="${W - padR + 5}" y="${(bottom - 2).toFixed(1)}" font-size="9" fill="${txt}" font-family="Geist, system-ui, sans-serif">${lo.toFixed(pdec)}</text>`;
+    svg += `<text x="${W - padR + 5}" y="${(top + 8).toFixed(1)}" font-size="10" fill="${txt}" font-family="Geist, system-ui, sans-serif">${hi.toFixed(pdec)}</text>`
+      + `<text x="${W - padR + 5}" y="${(bottom - 2).toFixed(1)}" font-size="10" fill="${txt}" font-family="Geist, system-ui, sans-serif">${lo.toFixed(pdec)}</text>`;
   }
-  const heading = `<text x="${padL}" y="${(top - 8).toFixed(1)}" font-size="10" font-weight="600" fill="${indicatorColor(ind)}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${esc(indicatorChipLabel(ind).toUpperCase())}</text>`;
+  // The colour is a mark beside the name, not the colour of the name: the user picks it, and small
+  // text in it can fall under 4.5:1.
+  const heading = `<rect x="${padL}" y="${(top - 16).toFixed(1)}" width="8" height="8" rx="2" fill="${indicatorColor(ind)}"/><text x="${padL + 13}" y="${(top - 8).toFixed(1)}" font-size="10" font-weight="600" fill="${txt}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${esc(indicatorChipLabel(ind).toUpperCase())}</text>`;
   const cross = { top, h, yFn, dec: pdec, legend: data.legend };
   return { svg, heading, cross };
 }
@@ -919,12 +1011,13 @@ function aggregateByKey(bars, keyFn) {
   const buckets = {};
   for (const b of bars) {
     const key = keyFn(b.date);
-    if (!buckets[key]) buckets[key] = { date: b.date, start: b.date, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0 };
+    if (!buckets[key]) buckets[key] = { date: b.date, start: b.date, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0, __lastTrade: b.__lastTrade };
     else {
       const w = buckets[key];
       w.high = Math.max(w.high, b.high);
       w.low = Math.min(w.low, b.low);
       w.close = b.close;
+      w.__lastTrade = b.__lastTrade;   // the candle closes on its last day's close, on either basis
       w.date = b.date;
       w.volume += (b.volume || 0);
     }
@@ -1041,6 +1134,109 @@ function continuousLiveSymbol(cfg) {
   return hits.length === 1 ? hits[0].yf_symbol : null;
 }
 
+// ── Close: Settle | Last trade (Futures + Charts, since 2026-12-25) ──
+// Yahoo's daily bar closes on the official settlement; its hourly bars end on the last trade.
+// /api/last-trade reduces those to one price per settled session, and 'last' draws them as the
+// candles' close. An overlay at draw time: `chart_history` keeps the settle, so the Weekly
+// Outlook, Macro Shift, the signals and the forward curve never see it, and card mode ignores
+// the pick. Single contracts only — the hourly series of an `=F` symbol often follows another
+// month than its daily one, so on the continuous series the switch is disabled.
+function closeBasisStoreKey(kind) {
+  return kind === 'bigchart' ? 'charthorizon.bigchartClose.v1' : 'charthorizon.futuresClose.v1';
+}
+function readCloseBasis(kind) {
+  try { return localStorage.getItem(closeBasisStoreKey(kind)) === 'last' ? 'last' : 'settle'; } catch (e) { return 'settle'; }
+}
+function closeBasisNow() {
+  return chartState.closeBasis === 'last' && !document.body.classList.contains('card-mode') ? 'last' : 'settle';
+}
+
+// The contract's rows with each close replaced by that session's last trade, or null while there
+// is none to draw. A session Yahoo has no hourly bar for keeps its settle and carries no
+// `__lastTrade`. A last trade outside the daily range widens it: it was traded.
+function lastTradeHistory(contract, rows) {
+  const closes = contract.last_trade_closes;
+  if (!closes) return null;
+  const memo = contract._lastTradeRows;
+  if (memo && memo.rows === rows && memo.closes === closes) return memo.out;
+  let hits = 0;
+  const out = rows.map(r => {
+    const c = closes[String(r.date).slice(0, 10)];
+    if (!Number.isFinite(c)) return r;
+    hits += 1;
+    return { ...r, close: c, high: Math.max(r.high, c), low: Math.min(r.low, c), __lastTrade: true };
+  });
+  contract._lastTradeRows = { rows, closes, out: hits ? out : null };
+  return contract._lastTradeRows.out;
+}
+
+// Fetch the drawn contract's last trades when the pick needs them, then repaint. Called by every
+// loadChart, so a new market, another contract row and a board refresh (which hands out new
+// contract objects) all get theirs without a hook of their own. One request per symbol; per chart
+// body only the newest repaint is kept, because live ticks redraw while it is in the air. A failure
+// is asked again after LAST_TRADE_RETRY_MS, or at once on a click (setCloseBasis).
+const LAST_TRADE_RETRY_MS = 60000;
+var _lastTradeInFlight = {};   // yf_symbol -> { waiters: { bodyId: repaint } }
+
+function lastTradeFailed(contract) {
+  return !!(contract && contract._lastTradeFailedAt && Date.now() - contract._lastTradeFailedAt < LAST_TRADE_RETRY_MS);
+}
+
+function requestLastTrades(contract, bodyId, repaint) {
+  const rows = contract.chart_history || contract.history || [];
+  const symbol = contract.yf_symbol;
+  if (!symbol || !rows.length) return;
+  const lastDay = String(rows[rows.length - 1].date).slice(0, 10);
+  if (contract._lastTradeFor === lastDay || lastTradeFailed(contract)) return;   // answered for this settle
+  const waiter = { contract, lastDay, repaint };
+  if (_lastTradeInFlight[symbol]) { _lastTradeInFlight[symbol].waiters[bodyId] = waiter; return; }
+  const job = _lastTradeInFlight[symbol] = { waiters: { [bodyId]: waiter } };
+  fetch(`/api/last-trade?symbol=${encodeURIComponent(symbol)}`)
+    .then(res => (res.ok ? res.json() : null))
+    .catch(() => null)
+    .then(payload => {
+      delete _lastTradeInFlight[symbol];
+      const list = (payload && Array.isArray(payload.history)) ? payload.history : [];
+      const closes = list.length ? Object.fromEntries(list.map(r => [r.date, Number(r.close)])) : null;
+      Object.values(job.waiters).forEach(w => {
+        if (closes) {
+          w.contract.last_trade_closes = closes;
+          w.contract._lastTradeFor = w.lastDay;
+          w.contract._lastTradeFailedAt = null;
+        } else {
+          w.contract._lastTradeFailedAt = Date.now();
+        }
+        w.repaint(!!closes);
+      });
+    });
+}
+
+// The switch itself, shared by both tabs: `btn(value, label, active, disabled, title)` draws one
+// segment in the tab's own button style. On the continuous series Settle is shown as active,
+// because it is what is drawn; the pick itself is kept for the next single contract.
+function closeBasisButtons(state, btn) {
+  const single = state.chartMode === 'contract';
+  const last = single && state.closeBasis === 'last';
+  return btn('settle', 'Settle', !last, false,
+      'Candles close on the official settlement, as Yahoo&rsquo;s daily bar carries it. On Fridays that bar often holds the last trade already')
+    + btn('last', 'Last trade', last, !single, single
+      ? 'Candles close on the session&rsquo;s last traded price (Yahoo hourly bars, about 2 years back). Older sessions keep the settle'
+      : 'Single contracts only: Yahoo&rsquo;s hourly bars for the continuous series often come from another contract month');
+}
+
+function setCloseBasis(kind, basis) {
+  const state = kind === 'bigchart' ? bigChartState : chartState;
+  const cfg = kind === 'bigchart' ? currentBigChartCfg() : getCurrentCfg();
+  state.closeBasis = basis === 'last' ? 'last' : 'settle';
+  state._closeClicked = state.closeBasis === 'last';   // only a click reports a failure; the retries behind it stay quiet
+  try { localStorage.setItem(closeBasisStoreKey(kind), state.closeBasis); } catch (e) {}
+  if (!cfg) return;
+  const contract = (cfg.contracts || []).find(c => c.yf_symbol === state.contractSymbol);
+  if (contract) contract._lastTradeFailedAt = null;   // a click asks again at once
+  if (kind === 'bigchart') { renderBigChartCloseBar(); renderBigChart(cfg); }
+  else loadChart(cfg);
+}
+
 // `symbol` names what is drawn; `liveSymbol` is what the live overlay polls and splices onto it.
 // They differ only for the continuous series (see continuousLiveSymbol). Every live path —
 // loadChart, the Charts tab's poll target, live.js — reads liveSymbol off this one function.
@@ -1048,18 +1244,22 @@ function getActiveChartSource(cfg) {
   const continuous = getContinuousContract(cfg);
   const selected = getSelectedContract(cfg);
   if (chartState.chartMode === 'contract' && selected) {
+    const settled = selected.chart_history || selected.history || [];
+    const lastTrades = closeBasisNow() === 'last' ? lastTradeHistory(selected, settled) : null;
     return {
       mode: 'contract',
+      closeBasis: lastTrades ? 'last' : 'settle',   // what is drawn, not what is picked
       label: selected.delivery_month_label || selected.label || selected.contract_symbol || selected.yf_symbol,
       symbol: selected.yf_symbol || selected.contract_symbol,
       liveSymbol: selected.yf_symbol || selected.contract_symbol,
       displaySymbol: selected.contract_symbol || selected.yf_symbol,
-      history: selected.chart_history || selected.history || [],
+      history: lastTrades || settled,
       contract: selected
     };
   }
   return {
     mode: 'continuous',
+    closeBasis: 'settle',
     label: continuous.label || 'Continuous Contract',
     symbol: continuous.yf_symbol || continuous.tv_symbol || 'Continuous',
     liveSymbol: continuousLiveSymbol(cfg),
@@ -1284,9 +1484,10 @@ function normalizeVolumeSeries(series) {
 }
 
 // The chart head's quote: the last price, its change on the bar before, and whether that bar
-// is settled or the live one. Read off the series the chart draws — the full set, not the
-// wheel-zoomed window, and with the live candle when one is spliced on — so it always agrees
-// with the OHLC readout's resting value and the axis tag. Written into the [data-chart-quote]
+// is settled or the live one. `bars` are the last DAILY bars of the series the chart draws, with
+// the live candle when one is spliced on (loadChart), whatever the timeframe: read off the drawn
+// weekly or quarterly candles, the change turned into a week's or a quarter's under the same
+// "Settled Thu, Dec 24". The price is the drawn candle's close either way. Written into the [data-chart-quote]
 // of the card the chart sits in (Futures and the Charts tab); a chart without one is skipped.
 function renderChartHeadQuote(body, bars, dec) {
   const host = body && body.closest('.chart-card, .bigchart-main');
@@ -1298,15 +1499,11 @@ function renderChartHeadQuote(body, bars, dec) {
   const chg = prev ? last.close - prev : null;
   const dir = chg > 0 ? 'up' : chg < 0 ? 'down' : 'flat';
   const sign = chg > 0 ? '+' : '';
-  // `__live` alone does not mean "trading now": out of session the live quote is the settled
-  // day's last print, spliced over that day's bar under the same flag (a Sunday showed "Live"
-  // over Friday's candle). Only a bar past the board's settled session is still forming.
   const day = parseBoardDay(last.date);
-  const settled = parseBoardDay(window.__CONFIG__ && window.__CONFIG__.genDate);
-  const live = !!last.__live && (!settled || !day || day > settled);
-  const stamp = live ? 'Live' : `Settled ${fmtSettleDay(day)}`;
-  el.innerHTML = `<span class="cq-price">${Number(last.close).toFixed(dec)}</span>`
-    + (chg == null ? '' : `<span class="cq-chg ${dir}">${sign}${chg.toFixed(dec)} (${sign}${(chg / prev * 100).toFixed(2)}%)</span>`)
+  const live = isFormingBar(last);
+  const stamp = live ? 'Live' : `${last.__lastTrade ? 'Last trade' : 'Settled'} ${fmtSettleDay(day)}`;
+  el.innerHTML = `<span class="cq-price">${fmtNum(last.close, dec)}</span>`
+    + (chg == null ? '' : `<span class="cq-chg ${dir}">${sign}${fmtNum(chg, dec)} (${sign}${(chg / prev * 100).toFixed(2)}%)</span>`)
     + `<span class="cq-asof${live ? ' live' : ''}">${stamp}</span>`;
 }
 
@@ -1336,9 +1533,10 @@ function bindChartCrosshair(wrap, cfg) {
     const n = Number(value);
     const sign = signed && n > 0 ? '+' : '';
     if (Math.abs(n) >= 1000000) return `${sign}${(n / 1000000).toFixed(2)}M`;
+    if (Math.abs(n) < 10000) return sign + Math.round(n).toLocaleString('en-US');
     return `${sign}${(n / 1000).toFixed(0)}K`;
   };
-  const formatPrice = value => Number(value).toFixed(cfg.dec);
+  const formatPrice = value => fmtNum(value, cfg.dec);
   const ohlcReadout = wrap.parentElement?.querySelector('[data-ohlc-readout]');
   function setOhlcReadout(bar) {
     if (!bar || !ohlcReadout) return;
@@ -1373,7 +1571,7 @@ function bindChartCrosshair(wrap, cfg) {
     return { g, rect, text };
   }
   function setLabel(tag, textValue, x, y, align = 'left') {
-    const width = Math.max(34, textValue.length * 6 + 10);
+    const width = Math.max(34, Math.ceil(svgTextWidth(textValue, 10)) + 10);
     const offset = align === 'right' ? -width : align === 'center' ? -width / 2 : 0;
     tag.g.style.display = '';
     tag.g.setAttribute('transform', `translate(${x.toFixed(1)},${y.toFixed(1)})`);
@@ -1517,7 +1715,7 @@ function bindChartCrosshair(wrap, cfg) {
       // level: "411K · +6% vs seasonal" is the whole point of the indicator.
       const seas = oi.seasonal;
       const dev = Number.isFinite(seas) && seas > 0 ? (oi.value / seas - 1) * 100 : null;
-      const devText = dev === null ? '' : ` · ${dev >= 0 ? '+' : ''}${dev.toFixed(0)}% vs seas`;
+      const devText = dev === null ? '' : ` · ${dev >= 0 ? '+' : ''}${dev.toFixed(0)}% vs seasonal`;
       setLabel(oiLabel, `OI ${compact(oi.value)}${devText}`, cfg.W - 4, clamp(oi.y, cfg.oiTop + 9, cfg.oiTop + cfg.oiH - 9), 'right');
     } else {
       showPoint(oiDot, null);
@@ -1696,6 +1894,15 @@ function liveBarOHLC(lp) {
   return { open: o, high: Math.max(hi, o, p), low: Math.min(lo, o, p), close: p };
 }
 
+// The marker on a candle that is still forming, shared by every chart with a live overlay. The
+// pulse is SMIL, which the stylesheet's reduced-motion rule cannot reach, so it is left out here.
+function liveDotSvg(x, y, cls = 'chart-live-dot') {
+  const pulse = prefersReducedMotion() ? '' :
+    '<animate attributeName="r" values="3;6;3" dur="1.6s" repeatCount="indefinite"/>'
+    + '<animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/>';
+  return `<circle class="${cls}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="none" stroke="${CHART_THEME.bull}" stroke-width="1.5">${pulse}</circle>`;
+}
+
 // The live quote worth splicing onto `history` — the DAILY series it would extend, before any
 // aggregation — or null. A quote dated before that series' last bar is not today's forming bar:
 // a contract that did not trade reports its last TRADE day (PLU26 on 2026-09-11 quoted 09-09 at
@@ -1711,22 +1918,31 @@ function liveQuoteFor(symbol, history) {
   return lp;
 }
 
-function injectLivePoint(bars, symbol, history) {
+// `interval` defaults to the drawn timeframe; the chart head passes 'daily' to read the day's own change.
+function injectLivePoint(bars, symbol, history, interval = chartState.interval) {
   if (!bars || !bars.length) return bars;
   if (document.body.classList.contains('card-mode')) return bars;
-  const lp = liveQuoteFor(symbol, history || bars);
+  const daily = history || bars;
+  const lp = liveQuoteFor(symbol, daily);
   if (!lp) return bars;
+  // After the close Yahoo's quote carries the settle. A session already drawn on its last trade
+  // is over, so the quote has nothing to add to it and would only put the settle back.
+  const tail = daily[daily.length - 1];
+  if (tail && tail.__lastTrade && String(tail.date).slice(0, 10) === String(lp.day).slice(0, 10)) return bars;
 
   const out = bars.slice();
   const c = liveBarOHLC(lp);       // real candle: {open, high, low, close}, missing legs filled
   const p = c.close;
   const last = out[out.length - 1];
 
-  if (chartState.interval === 'weekly') {
-    // The live tick belongs to the CURRENT week's bar: extend its high/low and move its
-    // close to the live price (open stays the week's open). Only when the last aggregated
-    // bar is actually this week — otherwise the live tick opens a fresh week.
-    if (last && weekKeyOf(last.date) === weekKeyOf(lp.day)) {
+  const keyOf = intervalKeyFn(interval);
+  if (keyOf) {
+    // The live tick belongs to the CURRENT week's (month's, quarter's) bar: extend its high/low
+    // and move its close to the live price; the open stays the bucket's own. Only when the last
+    // aggregated bar is that bucket — otherwise the live tick opens a fresh one. Every aggregated
+    // interval goes through here: while only 'weekly' did, the monthly and quarterly candle was
+    // replaced by the one day's bar (WTI December: 86.89 / 75.15 shrunk to 81.43 / 80.24).
+    if (last && keyOf(last.date) === keyOf(lp.day)) {
       out[out.length - 1] = {
         ...last,
         high: Math.max(last.high, c.high),
@@ -1736,7 +1952,7 @@ function injectLivePoint(bars, symbol, history) {
         __live: true
       };
     } else {
-      out.push({ date: lp.day, ...c, volume: null, __live: true });
+      out.push({ date: lp.day, start: lp.day, ...c, volume: null, __live: true });
     }
     return out;
   }
@@ -1753,7 +1969,8 @@ function injectLivePoint(bars, symbol, history) {
 //   controls        — render the Futures interval/range/filter toggle bar (default true)
 //   panes           — render the Volume/OI/COT/Spread panes below price (default true)
 //   rollMarkers     — draw scheduled-expiry roll vlines (default true)
-//   priceH          — fixed price-pane height (the Charts tab fills the viewport)
+//   priceH          — fixed price-pane height (the Charts tab fills the viewport; the Futures tab
+//                     fits the window by itself, see fitOverviewChart)
 //   wheelZoom       — enable mouse-wheel zoom: slice the visible bars to state.[zoomStart,zoomEnd]
 //                     and attach a cursor-anchored wheel handler + dblclick-to-reset (default off)
 //   initialBars     — with wheelZoom: a new view opens on its newest N bars instead of all (default: all)
@@ -1770,17 +1987,36 @@ function loadChart(cfg, opts = {}) {
   const body = document.getElementById(bodyId);
   const chartSource = getActiveChartSource(cfg);
   const fullHist = chartSource.history || [];
+  const isCard = _isCardMode();   // the bot's cards keep their geometry and their labels
+  const restoreFocus = keepFocusIn(body);   // the controls live in this body and are redrawn with it
   const symEl = document.getElementById(symId);
   if (symEl) {
     const modeLabel = chartSource.mode === 'contract' ? contractRoleLabel(cfg, chartSource.contract) : chartSource.displayMode;
-    symEl.textContent = `${chartSource.displaySymbol || chartSource.symbol} · ${modeLabel} · ${cfg.unit} · ${cfg.currency}`;
+    // The exports print this line, so a PNG on last trades says so.
+    const closeLabel = chartSource.closeBasis === 'last' ? ' · Last trade' : '';
+    symEl.textContent = `${chartSource.displaySymbol || chartSource.symbol} · ${modeLabel} · ${cfg.unit} · ${cfg.currency}${closeLabel}`;
+  }
+  if (chartSource.mode === 'contract' && closeBasisNow() === 'last') {
+    const state = chartState;   // the tab's own object: renderBigChart swaps it in for this call
+    const symbol = chartSource.contract.yf_symbol;
+    requestLastTrades(chartSource.contract, bodyId, ok => {
+      const current = bodyId === 'bigchartBody' ? currentBigChartCfg() : getCurrentCfg();
+      if (current !== cfg || state.contractSymbol !== symbol || state.chartMode !== 'contract' || state.closeBasis !== 'last') return;
+      const clicked = state._closeClicked;
+      state._closeClicked = false;
+      if (!ok && clicked) appNotice(`Last trades for ${chartSource.displaySymbol || symbol} could not be loaded. The chart shows the settle.`);
+      // A hidden tab has no width to draw into: Futures repaints on return through its flag, the
+      // Charts tab through its own load hook.
+      if (!body.offsetParent) { if (bodyId === 'chartBody') _overviewThemeDirty = true; return; }
+      (opts.rerender || (() => loadChart(cfg, opts)))();
+    });
   }
 
   if (!fullHist.length) {
     renderChartHeadQuote(body, [], 0);   // no price to quote: clear the previous market's
     const emptyMsg = chartSource.mode === 'contract'
-      ? `No chart history available for ${esc(chartSource.displaySymbol || chartSource.label)}.`
-      : 'No volume-led continuous history available. yfinance returned no chart data.';
+      ? `No price history for ${esc(chartSource.displaySymbol || chartSource.label)} yet. Pick another contract, or refresh the data.`
+      : 'No price history for this market yet. Refresh the data, or pick a contract in the forward curve.';
     body.innerHTML = (showControls ? renderChartControls() : '') +
       `<div class="chart-empty">${emptyMsg}</div>`;
     if (showControls) bindChartControls(cfg);
@@ -1828,11 +2064,16 @@ function loadChart(cfg, opts = {}) {
   // available width is 2px less than #chartBody. Matching it keeps the SVG 1:1 (no fractional
   // down-scale that would blur/double the 1px candle strokes).
   const W = Math.max(320, Math.floor(wrapW) - 2);
-  const padL = 52, padR = 56, padT = 8;
-  // Price-pane height: default 38% of width (price stays dominant; panes grow downward).
-  // opts.priceH lets the maximized Charts tab fill the viewport height instead.
-  const priceH = Math.round(opts.priceH || (W * 0.38));
-  const volumeH = PANE_H.volume, oiH = PANE_H.oi, cotH = PANE_H.cot, spreadH = PANE_H.spread, gap = PANE_GAP;
+  // The axis is on the right, so the left only needs a margin; the cards keep the 52 they had.
+  const padL = isCard ? 52 : 12, padR = 56, padT = 8;
+  // Price-pane height: the Futures tab fits the window (fitOverviewChart), the Charts tab brings its
+  // own (opts.priceH), card mode takes 38% of the width.
+  const fit = bodyId === 'chartBody' && !opts.priceH ? fitOverviewChart() : null;
+  if (bodyId === 'chartBody') _overviewFit = fit;
+  const paneScale = fit ? fit.paneScale : 1;
+  const priceH = fit ? fit.priceH : Math.round(opts.priceH || (W * 0.38));
+  const volumeH = Math.round(PANE_H.volume * paneScale), oiH = Math.round(PANE_H.oi * paneScale);
+  const cotH = Math.round(PANE_H.cot * paneScale), spreadH = Math.round(PANE_H.spread * paneScale);
   const innerW = W - padL - padR;
   const edgePad = Math.max(24, Math.min(56, Math.round(innerW * 0.05)));
   // Empty space kept to the RIGHT of the newest candle, so a drawing can be dragged into the
@@ -1908,6 +2149,7 @@ function loadChart(cfg, opts = {}) {
   const highs = bars.map(d => d.high).filter(Number.isFinite);
   let pMin = lows.length ? Math.min(...lows) : 0;
   let pMax = highs.length ? Math.max(...highs) : 1;
+  const pMinBars = pMin, pMaxBars = pMax;   // before the overlays widen the scale
   // Overlays (SMA/EMA/Bollinger) participate in the price domain so a long MA or a band edge
   // never clips out of the price pane.
   taOverlayData.forEach(({ data }) => data.lines.forEach(ln => {
@@ -1956,14 +2198,7 @@ function loadChart(cfg, opts = {}) {
   // Live tick marker (display-only): a pulsing hollow dot on the provisional last point.
   let liveDot = '';
   const liveBar = bars[bars.length - 1];
-  if (liveBar && liveBar.__live) {
-    const lx = xAt(bars.length - 1).toFixed(1);
-    const ly = pY(liveBar.close).toFixed(1);
-    liveDot =
-      `<circle class="chart-live-dot" cx="${lx}" cy="${ly}" r="3" fill="none" stroke="${CHART_THEME.bull}" stroke-width="1.5">` +
-      `<animate attributeName="r" values="3;6;3" dur="1.6s" repeatCount="indefinite"/>` +
-      `<animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/></circle>`;
-  }
+  if (isFormingBar(liveBar)) liveDot = liveDotSvg(xAt(bars.length - 1), pY(liveBar.close));
 
   // ── Current-price line: a subtle dashed line at the last traded price (the live tick
   // when present — injectLivePoint spliced it in as the last bar; otherwise the last
@@ -2009,8 +2244,8 @@ function loadChart(cfg, opts = {}) {
       if (isNaN(rt) || rt < t0 || rt > t1) continue;
       const x = xForDate(r.date);
       rollLines += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(padT + priceH).toFixed(1)}" stroke="#64748b" stroke-width="1" stroke-dasharray="5,4" opacity="0.38"/>`;
-      if (r.code && x - lastLabelX >= 24) {
-        rollLabels += `<text x="${(x + 2).toFixed(1)}" y="${(padT + priceH - 4).toFixed(1)}" font-size="9" font-weight="600" fill="#475569" font-family="Geist, system-ui, sans-serif">${r.code}</text>`;
+      if (r.code && x - lastLabelX >= 27) {
+        rollLabels += `<text x="${(x + 2).toFixed(1)}" y="${(padT + priceH - 4).toFixed(1)}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${r.code}</text>`;
         lastLabelX = x;
       }
     }
@@ -2045,7 +2280,8 @@ function loadChart(cfg, opts = {}) {
     // Drop the label when it collides with the current-price tag at the same height.
     // Right-aligned (text-anchor=end) at the right edge so long numbers (BTC: "100000.00")
     // are not clipped at the border.
-    if (!(curY != null && Math.abs(+y - curY) < 9))
+    // 13 = half the tag (8) plus half a label: at 9 the tag still covered part of the number.
+    if (!(curY != null && Math.abs(+y - curY) < (isCard ? 9 : 13)))
       roundLevels += `<text x="${W-4}" y="${(+y+3).toFixed(1)}" font-size="10" text-anchor="end" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${lv.toFixed(dec)}</text>`;
   }
 
@@ -2062,8 +2298,8 @@ function loadChart(cfg, opts = {}) {
   const showSpread = showPanes && chartState.showSpread;
   // CFTC OI + COT are report data (weekly, twice weekly since 2026-12-16) — only meaningful in daily/weekly views. In monthly/quarterly
   // (the Charts tab's higher timeframes) they're hidden and reserve no height. The Charts tab can
-  // toggle OI and COT off independently (chartState.showOi/showCot === false); the Futures tab has
-  // no such flags (undefined !== false) so its OI/COT stay always-on.
+  // toggle OI and COT off independently (chartState.showOi/showCot === false), and since 2026-12-25
+  // so can the Futures tab, whose flags start undefined: on by default, and always on in card mode.
   const oiCotOk = showPanes && paneShowsOiCot(chartState.interval);
   const showOi = oiCotOk && chartState.showOi !== false;
   const showCot = oiCotOk && chartState.showCot !== false;
@@ -2071,15 +2307,15 @@ function loadChart(cfg, opts = {}) {
   // Pane tops via a running stack-cursor: each active pane lands below the previous one (or the
   // price pane), so any on/off combination stacks with no gap. Mirrors panesHeight().
   let stackBottom = padT + priceH;
-  if (showVolume) { volumeTop = stackBottom + PANE_GAP; stackBottom = volumeTop + PANE_H.volume; }
+  if (showVolume) { volumeTop = stackBottom + PANE_GAP; stackBottom = volumeTop + volumeH; }
   // TA oscillator panes (RSI/Stoch/MACD/ATR) stack directly under price/volume, above the CFTC
   // OI/COT/spread panes (TradingView convention). Each reserves PANE_H_TA via the same cursor.
   const taPaneLayout = (showPanes ? taPaneData : []).map(({ ind, data }) => {
     const top = stackBottom + PANE_GAP; stackBottom = top + PANE_H_TA; return { ind, data, top, h: PANE_H_TA };
   });
-  if (showOi)     { oiTop     = stackBottom + PANE_GAP; stackBottom = oiTop     + PANE_H.oi; }
-  if (showCot)    { cotTop    = stackBottom + PANE_GAP; stackBottom = cotTop    + PANE_H.cot; }
-  if (showSpread) { spreadTop = stackBottom + PANE_GAP; stackBottom = spreadTop + PANE_H.spread; }
+  if (showOi)     { oiTop     = stackBottom + PANE_GAP; stackBottom = oiTop     + oiH; }
+  if (showCot)    { cotTop    = stackBottom + PANE_GAP; stackBottom = cotTop    + cotH; }
+  if (showSpread) { spreadTop = stackBottom + PANE_GAP; stackBottom = spreadTop + spreadH; }
 
   // ── Build the TA overlay paths (price pane) and oscillator panes. taCrosshairPanes feeds the
   // crosshair the per-pane geometry + value arrays for hover readouts. ──
@@ -2096,7 +2332,7 @@ function loadChart(cfg, opts = {}) {
   });
 
   let presentOiSources = new Set();
-  const panesH = showPanes ? panesHeight(chartState) : 0;
+  const panesH = showPanes ? panesHeight(chartState, paneScale) : 0;
   const visCot = cot.filter(inVisibleRange);
   const cotLabel = (cot[0] && (cot[0].cot_label || cot[0].cotLabel)) || 'Commercial Net';
   const cotReport = (cot[0] && cot[0].cot_report) || 'CFTC';
@@ -2193,13 +2429,13 @@ function loadChart(cfg, opts = {}) {
         const up = (priceBar.close ?? 0) >= (priceBar.open ?? 0);
         const color = up ? CHART_THEME.volumeBull : CHART_THEME.volumeBear;
         crosshairVolumePoints.push({ date: row.date, x, y, value: row.volume });
-        volumeBarsSvg += `<rect x="${(x-volumeBarW/2).toFixed(1)}" y="${y.toFixed(1)}" width="${volumeBarW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" opacity="0.48" rx="1"/>`;
+        volumeBarsSvg += `<rect x="${(x-volumeBarW/2).toFixed(1)}" y="${y.toFixed(1)}" width="${volumeBarW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" opacity="${isCard ? 0.48 : 0.75}" rx="1"/>`;
       });
       volumeSvg = volumeRenderRows.length ? `
         <line x1="${padL}" y1="${volumeTop}" x2="${W-padR}" y2="${volumeTop}" stroke="${CHART_THEME.grid}"/>
         <line x1="${padL}" y1="${volumeBase}" x2="${W-padR}" y2="${volumeBase}" stroke="${CHART_THEME.grid}"/>
         ${volumeBarsSvg}
-        <text x="${W-padR+5}" y="${(volumeTop+8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(volumeMax/1000).toFixed(0)}K</text>`
+        <text x="${W-padR+5}" y="${(volumeTop+8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(volumeMax, volumeMax)}</text>`
         : `<text x="${padL}" y="${volumeTop+volumeH/2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No volume data in this range</text>`;
     } else {
       volumeSvg = `<text x="${padL}" y="${volumeTop+volumeH/2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No volume data in this range</text>`;
@@ -2233,7 +2469,7 @@ function loadChart(cfg, opts = {}) {
   }
   const oiSeasonalYears = oiSeasonalPoints.length ? `${oiSeasonalCurve.yearsUsed}Y` : null;   // 4Y while the archive is short of five
 
-  const oiLegend = `Open Interest: CFTC total${latestOiDate ? ' · report date ' + latestOiDate : ''}`
+  const oiLegend = `Open Interest: CFTC total${latestOiDate ? `, positions of ${fmtBoardDate(latestOiDate)}` : ''}`
     + (oiSeasonalPoints.length
         ? ` · Seasonal: average of ${oiSeasonalCurve.yearsUsed} complete years (${oiSeasonalCurve.startYear}-${oiSeasonalCurve.endYear}), at this market's current annual OI level`
         : (showOiSeasonal ? ' · Seasonal: not enough complete years on file' : ''));
@@ -2291,8 +2527,8 @@ function loadChart(cfg, opts = {}) {
       ${oiPoints.length > 1 ? `<path d="${oiPath}" fill="none" stroke="${CHART_THEME.oi}" stroke-width="1.5" opacity="0.8"/>` : ''}
       ${oiSeasonalSvg}
       ${oiDots}
-      <text x="${W-padR+5}" y="${(oiTop+5).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(oiMax/1000).toFixed(0)}K</text>
-      <text x="${W-padR+5}" y="${(oiTop+oiH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(oiMin/1000).toFixed(0)}K</text>`;
+      <text x="${W-padR+5}" y="${(oiTop+5).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(oiMax, oiMax)}</text>
+      <text x="${W-padR+5}" y="${(oiTop+oiH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(oiMin, oiMax)}</text>`;
   } else if (showOi) {
     oiSvg = `<text x="${padL}" y="${oiTop+oiH/2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No Open Interest data in this range</text>`;
   }
@@ -2307,8 +2543,13 @@ function loadChart(cfg, opts = {}) {
     const cotMin = lv.min, cotMax = lv.max, cotThreshold = lv.threshold;
     const cotAbs = cotVals.length ? (Math.max(...cotVals.map(Math.abs)) || 1) : 1;
     const cotPad = Math.max(1, (cotMax - cotMin) * 0.08);
-    const cotLo = cotHedgingActive ? cotMin - cotPad : -cotAbs;
-    const cotHi = cotHedgingActive ? cotMax + cotPad : cotAbs;
+    // Without the midpoint read the pane runs from the smallest to the largest report, zero always
+    // on it: the symmetric scale left half the pane empty for every cohort that never changes
+    // sides. The cards keep the symmetric one.
+    const cotFloor = isCard ? -cotAbs : Math.min(0, ...cotVals);
+    const cotCeil = isCard ? cotAbs : (Math.max(0, ...cotVals) || (cotFloor < 0 ? 0 : 1));
+    const cotLo = cotHedgingActive ? cotMin - cotPad : cotFloor;
+    const cotHi = cotHedgingActive ? cotMax + cotPad : cotCeil;
     const cotSpan = (cotHi - cotLo) || 1;
     const cotY = v => cotTop + (1 - (v - cotLo) / cotSpan) * cotH;
     const cotMid = cotHedgingActive ? cotY(cotThreshold) : cotY(0);
@@ -2333,17 +2574,17 @@ function loadChart(cfg, opts = {}) {
         ? (net >= cotThreshold ? cotUp : cotDown)
         : (net >= 0 ? cotUp : cotDown);
       crosshairCotPoints.push({ date: d.date, x, y, value: net, color: col });
-      bars2 += `<rect x="${(x-barW/2).toFixed(1)}" y="${Math.min(y,cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1,h).toFixed(1)}" fill="${col}" opacity="0.7" rx="1"/>`;
+      bars2 += `<rect x="${(x-barW/2).toFixed(1)}" y="${Math.min(y,cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1,h).toFixed(1)}" fill="${col}" opacity="${isCard ? 0.7 : 0.85}" rx="1"/>`;
     });
-    const upperLabel = cotHedgingActive ? cotMax : cotAbs;
-    const lowerLabel = cotHedgingActive ? cotMin : -cotAbs;
-    const midLabel = cotHedgingActive ? `<text x="${W-padR+5}" y="${(cotMid+3).toFixed(1)}" font-size="10" fill="${CHART_THEME.bull}" font-family="Geist, system-ui, sans-serif">${(cotThreshold/1000).toFixed(0)}K</text>` : '';
+    const upperLabel = cotHedgingActive ? cotMax : cotCeil;
+    const lowerLabel = cotHedgingActive ? cotMin : cotFloor;
+    const midLabel = cotHedgingActive ? `<text x="${W-padR+5}" y="${(cotMid+3).toFixed(1)}" font-size="10" fill="${isCard ? CHART_THEME.bull : CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(cotThreshold, cotAbs)}</text>` : '';
     cotSvg = `
       <line x1="${padL}" y1="${cotMid.toFixed(1)}" x2="${W-padR}" y2="${cotMid.toFixed(1)}" stroke="${cotHedgingActive ? CHART_THEME.bull : CHART_THEME.axis}" stroke-dasharray="4,3"/>
       ${bars2}
-      <text x="${W-padR+5}" y="${(cotTop+8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(upperLabel/1000).toFixed(0)}K</text>
+      <text x="${W-padR+5}" y="${(cotTop+8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(upperLabel, cotAbs)}</text>
       ${midLabel}
-      <text x="${W-padR+5}" y="${(cotTop+cotH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(lowerLabel/1000).toFixed(0)}K</text>`;
+      <text x="${W-padR+5}" y="${(cotTop+cotH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(lowerLabel, cotAbs)}</text>`;
   } else if (showCot) {
     cotSvg = `<text x="${padL}" y="${cotTop+cotH/2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No CFTC COT data in this range</text>`;
   }
@@ -2397,7 +2638,7 @@ function loadChart(cfg, opts = {}) {
         // Label the year on yearly dividers and on the January (year-start) daily divider; other
         // monthly dividers stay unlabeled to avoid clutter when bars are dense.
         const label = yearly ? String(yr) : (mo === 0 ? String(yr) : '');
-        if (label) dividerLabels += `<text x="${(barXs[i] - slot / 2 + 3).toFixed(1)}" y="${(padT + 10).toFixed(1)}" font-size="9" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" opacity="0.85">${label}</text>`;
+        if (label) dividerLabels += `<text x="${(barXs[i] - slot / 2 + 3).toFixed(1)}" y="${(padT + 10).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${label}</text>`;
       }
       prevKey = key;
     });
@@ -2413,9 +2654,14 @@ function loadChart(cfg, opts = {}) {
   const rangeLabel = { '6m':'6 Months', '12m':'12 Months', '5y':'5 Years', '20y':'20 Years', 'max':'Max History' }[chartState.range] || '';
 
   // Source legend, placed to the right of the OI heading.
-  const oiHeadingText = `OPEN INTEREST (${oiHeading}${oiSeasonalYears ? ` · SEASONAL ${oiSeasonalYears} AVG` : ''})`;
+  // Capitals only on the bot's cards; on screen the headings read like the rest of the page.
+  const headCase = isCard ? s => s : s => s.replace(/TOTAL|CONTRACT|CONTINUOUS/, w => w.toLowerCase());
+  const headSpacing = isCard ? ' letter-spacing="0.05em"' : '';
+  const oiHeadingText = isCard
+    ? `OPEN INTEREST (${oiHeading}${oiSeasonalYears ? ` · SEASONAL ${oiSeasonalYears} AVG` : ''})`
+    : `Open Interest (${headCase(oiHeading)}${oiSeasonalYears ? ` · seasonal ${oiSeasonalYears} average` : ''})`;
   // width at 10px Geist 600 incl. 0.05em letter-spacing, plus a comfortable gap
-  const oiHeadingWidth = oiHeadingText.length * (6.8 + 0.5) + 28;
+  const oiHeadingWidth = svgTextWidth(oiHeadingText, 10, 600) + (isCard ? oiHeadingText.length * 0.5 : 0) + 24;
   const oiLegendStartX = padL + oiHeadingWidth;
   const legendDefs = [];
   if (presentOiSources.has('cftc_cot') || !useDailyOi)
@@ -2423,81 +2669,87 @@ function loadChart(cfg, opts = {}) {
   if (oiSeasonalYears)
     legendDefs.push({
       mark: `<line x1="-2" y1="-3" x2="12" y2="-3" stroke="${CHART_THEME.oiSeasonal}" stroke-width="1.5" stroke-dasharray="5,3"/>`,
-      label: `seasonal ${oiSeasonalYears} average`
+      label: `seasonal ${oiSeasonalYears} average`,
+      textX: 17   // clear of the dash, which is wider than the report dot
     });
   let oiHeadingLegend = '';
   if (legendDefs.length > 1) {
     let lx = oiLegendStartX;
     oiHeadingLegend = legendDefs.map(d => {
-      const g = `<g transform="translate(${lx.toFixed(1)},${(oiTop - 8).toFixed(1)})">${d.mark}<text x="7" y="0" font-size="9" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${d.label}</text></g>`;
-      lx += 18 + d.label.length * 5.0;
+      const textX = d.textX || 7;
+      const g = `<g transform="translate(${lx.toFixed(1)},${(oiTop - 8).toFixed(1)})">${d.mark}<text x="${textX}" y="0" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${d.label}</text></g>`;
+      lx += 14 + textX + svgTextWidth(d.label, 10);
       return g;
     }).join('');
   }
 
   const volumePaneSvg = showVolume ? `
-        <text x="${padL}" y="${volumeTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">VOLUME (${volumeHeading})</text>
+        <text x="${padL}" y="${volumeTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${isCard ? 'VOLUME' : 'Volume'} (${headCase(volumeHeading)})</text>
         ${volumeSvg}` : '';
 
   // The panes speak the Screener's names, on screen and on the bot's cards alike: COT Hedging
   // for the midpoint read, the Term Structure's premium/discount for the spread's sign.
   const rangeShort = RANGE_SHORT[chartState.range] || String(chartState.range).toUpperCase();
   const cotHeading = cotHedgingActive
-    ? `COT HEDGING · ${cotLabel.toUpperCase()} · ${rangeShort} WINDOW`
-    : `COT · ${cotLabel.toUpperCase()}`;
-  const spreadHeading = 'CALENDAR SPREAD · FRONT − NEXT · ABOVE 0 = PREMIUM';
+    ? (isCard ? `COT HEDGING · ${cotLabel.toUpperCase()} · ${rangeShort} WINDOW` : `COT Hedging · ${cotLabel} · ${rangeShort} window`)
+    : `COT · ${isCard ? cotLabel.toUpperCase() : cotLabel}`;
+  const spreadHeading = isCard ? 'CALENDAR SPREAD · FRONT − NEXT · ABOVE 0 = PREMIUM' : 'Calendar spread · front − next · above 0 = premium';
 
   const panesSvg = showPanes ? `
         ${volumePaneSvg}
         ${taPaneHeadings}
         ${taPanesSvg}
-        ${showOi ? `<text x="${padL}" y="${oiTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${oiHeadingText}</text>
+        ${showOi ? `<text x="${padL}" y="${oiTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${oiHeadingText}</text>
         ${oiHeadingLegend}
         ${oiSvg}` : ''}
-        ${showCot ? `<text x="${padL}" y="${cotTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${cotHeading}</text>
+        ${showCot ? `<text x="${padL}" y="${cotTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${cotHeading}</text>
         ${cotSvg}` : ''}
-        ${showSpread ? `<text x="${padL}" y="${spreadTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em">${spreadHeading}</text>` : ''}
+        ${showSpread ? `<text x="${padL}" y="${spreadTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${spreadHeading}</text>` : ''}
         ${spreadSvg}` : '';
 
   const chartKind = chartSource.mode === 'contract'
     ? `${contractRoleLabel(cfg, chartSource.contract)} ${esc(chartSource.displaySymbol || chartSource.label)}`
     : esc(chartSource.displayMode || 'Continuous Contract');
-  const cftcPaneLabel = (showOi && showCot) ? 'CFTC OI &amp; COT' : (showOi ? 'CFTC OI' : (showCot ? 'CFTC COT' : null));
-  const paneBits = [showVolume ? 'Volume' : null, cftcPaneLabel, showSpread ? 'Calendar Spread' : null].filter(Boolean);
-  const sectionPanes = paneBits.length
-    ? ` · with ${paneBits.join(', ')}${cotHedgingActive && showCot ? ` · COT Hedging ${rangeShort}` : ''}`
-    : '';
   // The caption names the span actually drawn, not the range button: a front month listed
   // 20 months ago read "5 Years (126 of 429 Candles)" over half a year of bars. Zoomed in, the
   // count says how much of the loaded history is on screen.
   const spanLabel = n ? `${fmtAxisDate(bars[0].date)} – ${fmtAxisDate(bars[n - 1].date)}` : rangeLabel;
   const zoomedIn = wheelZoom && Number.isFinite(st.zoomStart) && Number.isFinite(st.zoomEnd) && n < fullBars.length;
   const candleCount = zoomedIn ? `${n} of ${fullBars.length} candles` : `${n} candles`;
-  const sectionLabel = showPanes
-    ? `${chartKind} · ${intervalLabel} · ${spanLabel} (${candleCount})${sectionPanes}`
-    : `${chartKind} · ${intervalLabel} · ${spanLabel} (${candleCount})`;
+  const standIn = chartState._contractBefore5y && chartState.range === '5y' ? ' · 5Y is drawn on the continuous series' : '';
+  // No list of panes here: each names itself, and the longer line pushed the OHLC readout onto a
+  // row of its own.
+  const sectionLabel = `${chartKind} · ${intervalLabel} · ${spanLabel} (${candleCount})${standIn}`;
 
   // The Screener's COT Hedging verdict reads 6 months; at 1Y this pane is a different read of
   // the same reports, and says so where its colours are explained.
-  const hedgingLegend = cotHedgingActive
-    ? (chartState.range === '6m'
-        ? 'COT Hedging, last 6M (the Screener&rsquo;s window): green above its midpoint, red below &nbsp;·&nbsp;'
-        : `COT Hedging, last ${rangeShort}: green above its midpoint, red below. The Screener&rsquo;s verdict reads 6M &nbsp;·&nbsp;`)
-    : '';
-  const volumeLegendText = showVolume && volumeLegend ? `${esc(volumeLegend)} · ` : '';
   const priceSourceLabel = chartSource.mode === 'contract'
     ? 'single contract'
     : 'continuous';
-  const cotDotsLegend = showCot
-    ? `COT net: <span class="legend-dot" style="background:${CHART_THEME.cotLong}"></span> net long &nbsp;
-       <span class="legend-dot" style="background:${CHART_THEME.cotShort}"></span> net short &nbsp;·&nbsp; ${hedgingLegend}`
-    : '';
-  const oiLegendText = showOi ? `${esc(oiLegend)} · ` : '';
-  const cotReportText = showCot ? `COT: ${cotReport}${latestCotDate ? ' · report date ' + latestCotDate : ''} · ` : '';
-  const priceLegendText = `Price: ${intervalLabel.toLowerCase()} (${esc(chartSource.symbol)}, yfinance ${priceSourceLabel})`;
-  const legend = (showOi || showCot)
-    ? `${cotDotsLegend}${volumeLegendText}${oiLegendText}${cotReportText}${priceLegendText}`
-    : `${volumeLegendText}${priceLegendText} · candlesticks aggregated from settled daily EoD`;
+  // One key at a time: with COT Hedging on, a red bar can be net long — the colours then mean the
+  // side of the midpoint, and "net long / net short" beside them said the opposite.
+  const cotDot = color => `<span class="legend-dot" style="background:${color}"></span>`;
+  const cotKey = !showCot ? []
+    : cotHedgingActive
+      ? [`COT Hedging, last ${rangeShort}: ${cotDot(CHART_THEME.cotLong)} above the midpoint of that window ${cotDot(CHART_THEME.cotShort)} below it${chartState.range === '6m' ? ' (the Screener&rsquo;s window)' : '. The Screener&rsquo;s verdict reads 6M'}`]
+      : [`COT: ${cotDot(CHART_THEME.cotLong)} net long ${cotDot(CHART_THEME.cotShort)} net short`];
+  let closeLegend = '';
+  if (chartSource.closeBasis === 'last') {
+    const onSettle = bars.filter(b => !b.__lastTrade && !b.__live).length;
+    closeLegend = `, close = last trade${onSettle ? ` (${onSettle} of ${n} candles on the settle, no hourly data)` : ''}`;
+  } else if (chartSource.mode === 'contract' && closeBasisNow() === 'last') {
+    closeLegend = lastTradeFailed(chartSource.contract) ? ', close = settle: last trades not available' : ', loading last trades…';
+  }
+  const priceLegendText = `Price: ${intervalLabel.toLowerCase()} (${esc(chartSource.symbol)}, yfinance ${priceSourceLabel}${closeLegend})`;
+  // One entry per source, spaced by the layout: joined with "·" the line broke before a dot, and
+  // the second line opened with it.
+  const legend = [
+    ...cotKey,
+    showVolume && volumeLegend ? esc(volumeLegend) : null,
+    showOi ? esc(oiLegend) : null,
+    showCot ? `COT report: ${esc(cotReport)}${latestCotDate ? `, positions of ${fmtBoardDate(latestCotDate)}` : ''}` : null,
+    priceLegendText + (showOi || showCot ? '' : ', candlesticks aggregated from settled daily EoD'),
+  ].filter(Boolean).map(t => `<span>${t}</span>`).join('');
   // Card-mode (content bot only, via ?card=): 3/3 period shading from
   // window.__threeThreeLog. Happens EXCLUSIVELY here — the normal dashboard stays clean.
   // (Entry and exit/drop markers were removed on purpose — only the band remains.)
@@ -2508,13 +2760,16 @@ function loadChart(cfg, opts = {}) {
     periods.forEach(p => {
       const x1 = xForDate(p.start), x2 = p.end ? xForDate(p.end) : lastX;
       if (x1 != null && x2 != null && x2 > x1) {
-        const col = p.direction === 'bullish' ? '#16a34a' : '#dc2626';
+        const col = p.direction === 'bullish' ? CHART_THEME.setupBull : CHART_THEME.setupBear;
         cardShade += `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${priceH}" fill="${col}" opacity="0.2"/>`;
       }
     });
   }
 
   const chartBg = `<rect x="0" y="0" width="${W}" height="${totalH}" fill="${CHART_THEME.bg}" rx="7"/>`;
+  // What a screen reader gets for the drawing: what is drawn, over which span, and where it ended.
+  const svgLabel = `${cfg.display_name}, ${chartSource.displaySymbol || chartSource.symbol}, ${intervalLabel.toLowerCase()} chart, `
+    + `${spanLabel}: last ${fmtNum(bars[n - 1].close, dec)}, high ${fmtNum(pMaxBars, dec)}, low ${fmtNum(pMinBars, dec)}`;
 
   // Height in px = totalH (1:1 to the viewBox so nothing is distorted)
   body.innerHTML = (showControls ? renderChartControls() : '') + `
@@ -2523,7 +2778,7 @@ function loadChart(cfg, opts = {}) {
       <div class="chart-ohlc-readout" data-ohlc-readout></div>
     </div>
     <div class="chart-svg-wrap">
-      <svg viewBox="0 0 ${W} ${totalH}" width="${W}" height="${totalH}" preserveAspectRatio="xMinYMin meet">
+      <svg viewBox="0 0 ${W} ${totalH}" width="${W}" height="${totalH}" preserveAspectRatio="xMinYMin meet"${isCard ? '' : ` role="img" aria-label="${esc(svgLabel)}"`}>
         ${chartBg}
         ${cardShade}
         ${roundLevels}
@@ -2535,8 +2790,8 @@ function loadChart(cfg, opts = {}) {
         ${xLabels}
       </svg>
     </div>
-    <div style="font-size:0.625rem;color:var(--muted);margin-top:0.6rem;line-height:1.5">${legend}</div>`;
-  renderChartHeadQuote(body, fullBars, dec);
+    <div class="chart-legend">${legend}</div>`;
+  renderChartHeadQuote(body, injectLivePoint(fullHist.slice(-2), chartSource.liveSymbol, fullHist, 'daily'), dec);
   bindChartCrosshair(body.querySelector('.chart-svg-wrap'), {
     W, totalH, padL, padR, padT, priceH, axisY,
     volumeTop, volumeH, oiTop, oiH, cotTop, cotH, spreadTop, spreadH,
@@ -2624,6 +2879,10 @@ function loadChart(cfg, opts = {}) {
   }
   if (wheelZoom) bindChartWheelZoom(body, { st, cfg, opts, fullBars, W, plotLeftX: padL + edgePad, plotW });
   if (showControls) bindChartControls(cfg);
+  restoreFocus();
+  // The controls, the head and the legend are in place now, so their real height is known. Once:
+  // none of it depends on the height the second pass draws.
+  if (fit && !opts.refitted && overviewFitChanged()) loadChart(cfg, { ...opts, refitted: true });
 }
 
 // Mouse-wheel zoom + double-click reset for the Charts tab. The zoom is anchored either at the
@@ -2677,12 +2936,44 @@ function bindChartWheelZoom(body, ctx) {
 }
 
 // Render toggle buttons
+// ── The panes, one control on both chart tabs ──
+// A row of checkboxes where the row has room for it, a "Panes" button with the same boxes in a
+// flyout where it does not (.panes-menu in styles.css, by container width). On a laptop the boxes
+// took a second control row, 53px off the price pane.
+let _panesMenuOpen = null;   // the tab whose flyout is open; kept over the redraw each box causes
+function panesMenuHtml(kind, boxes, count) {
+  const open = _panesMenuOpen === kind;
+  return `<div class="panes-menu${open ? ' open' : ''}" data-panes="${kind}">
+      <button type="button" class="panes-btn" data-focus-key="panes-btn" aria-expanded="${open}" onclick="togglePanesMenu('${kind}')">Panes<span class="panes-count">${count}</span><span aria-hidden="true">▾</span></button>
+      <div class="panes-list" role="group" aria-label="Panes">${boxes}</div>
+    </div>`;
+}
+function togglePanesMenu(kind, open = _panesMenuOpen !== kind) {
+  _panesMenuOpen = open ? kind : null;
+  document.querySelectorAll('.panes-menu').forEach(m => {
+    const on = m.dataset.panes === _panesMenuOpen;
+    m.classList.toggle('open', on);
+    m.querySelector('.panes-btn').setAttribute('aria-expanded', on);
+  });
+}
+document.addEventListener('mousedown', e => {
+  if (_panesMenuOpen && !e.target.closest('.panes-menu')) togglePanesMenu(_panesMenuOpen, false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !_panesMenuOpen) return;
+  const btn = document.querySelector('.panes-menu.open .panes-btn');
+  togglePanesMenu(_panesMenuOpen, false);
+  if (btn) btn.focus();
+});
+
 function renderChartControls() {
   const iv = chartState.interval, rg = chartState.range;
   const hedgeSupported = rg === '6m' || rg === '12m';
-  const ivBtn = (val,label) => `<button class="ctrl-btn ${iv===val?'active':''}" data-iv="${val}">${label}</button>`;
-  const rgBtn = (val,label) => `<button class="ctrl-btn ${rg===val?'active':''}" data-rg="${val}">${label}</button>`;
-  const chartModeBtn = (val,label) => `<button class="ctrl-btn ${chartState.chartMode===val?'active':''}" data-chart-mode="${val}">${esc(label)}</button>`;
+  const ivBtn = (val,label) => `<button class="ctrl-btn ${iv===val?'active':''}" data-iv="${val}" data-focus-key="iv-${val}">${label}</button>`;
+  const rgBtn = (val,label) => `<button class="ctrl-btn ${rg===val?'active':''}" data-rg="${val}" data-focus-key="rg-${val}">${label}</button>`;
+  const chartModeBtn = (val,label) => `<button class="ctrl-btn ${chartState.chartMode===val?'active':''}" data-chart-mode="${val}" data-focus-key="mode-${val}">${esc(label)}</button>`;
+  const closeBtn = (val, label, active, disabled, title) =>
+    `<button class="ctrl-btn ${active ? 'active' : ''}" data-close-basis="${val}" data-focus-key="close-${val}" ${disabled ? 'disabled' : ''} title="${title}">${label}</button>`;
   // "Front Month · GCG27" is the lead contract, the Charts tab's Front Month. Any other month
   // picked in the forward curve gets a button of its own beside it, so the label never calls a
   // later month the front and one click goes back.
@@ -2692,7 +2983,7 @@ function renderChartControls() {
   const front = fIdx >= 0 ? list[fIdx] : null;
   const pickedIsFront = !!(front && chartState.contractSymbol && chartState.contractSymbol === front.yf_symbol);
   const frontBtn = front
-    ? `<button class="ctrl-btn ${chartState.chartMode === 'contract' && pickedIsFront ? 'active' : ''}" data-chart-front="${fIdx}" title="The highest-volume contract: the FRONT row of the forward curve">Front Month · ${esc(front.contract_symbol || front.yf_symbol)}</button>`
+    ? `<button class="ctrl-btn ${chartState.chartMode === 'contract' && pickedIsFront ? 'active' : ''}" data-chart-front="${fIdx}" data-focus-key="mode-front" title="The highest-volume contract: the FRONT row of the forward curve">Front Month · ${esc(front.contract_symbol || front.yf_symbol)}</button>`
     : '';
   const selectedContractBtn = chartState.contractSymbol && !pickedIsFront
     ? chartModeBtn('contract', chartState.contractLabel || chartState.contractSymbol)
@@ -2702,10 +2993,18 @@ function renderChartControls() {
     : rg === '12m'
       ? 'Colour each COT report against the midpoint of the last year: green above, red below. The Screener&rsquo;s COT Hedging column reads 6 months: switch to 6M for the same read'
       : 'Needs the 6M or 1Y range';
+  // Open Interest and COT are on until switched off (`undefined !== false`, as in loadChart).
+  const showOi = chartState.showOi !== false, showCot = chartState.showCot !== false;
+  const paneBox = (key, label, on, title, disabled = false) =>
+    `<label class="cot-filter-box${disabled ? ' disabled' : ''}" title="${title}"><input type="checkbox" data-pane="${key}" data-focus-key="pane-${key}" ${on ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${label}</span></label>`;
   return `<div class="chart-controls">
     <div style="display:flex;align-items:center;gap:0.4rem">
       <span class="ctrl-label">Chart</span>
       <div class="ctrl-group" role="group" aria-label="Chart">${chartModeBtn('continuous','Continuous')}${frontBtn}${selectedContractBtn}</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:0.4rem">
+      <span class="ctrl-label keep">Close</span>
+      <div class="ctrl-group" role="group" aria-label="Close">${closeBasisButtons(chartState, closeBtn)}</div>
     </div>
     <div style="display:flex;align-items:center;gap:0.4rem">
       <span class="ctrl-label">Interval</span>
@@ -2715,23 +3014,14 @@ function renderChartControls() {
       <span class="ctrl-label">Range</span>
       <div class="ctrl-group" role="group" aria-label="Range">${rgBtn('6m','6M')}${rgBtn('12m','1Y')}${rgBtn('5y','5Y')}</div>
     </div>
-    <div class="chart-filter-group">
-      <label class="cot-filter-box" title="Show or hide the volume pane">
-        <input type="checkbox" data-show-volume ${chartState.showVolume ? 'checked' : ''}>
-        <span>Volume</span>
-      </label>
-      <label class="cot-filter-box" title="${SPREAD_TOGGLE_TITLE}">
-        <input type="checkbox" data-show-spread ${chartState.showSpread ? 'checked' : ''}>
-        <span>Spread</span>
-      </label>
-      <label class="cot-filter-box" title="${OI_SEASONAL_TOGGLE_TITLE}">
-        <input type="checkbox" data-show-oi-seasonal ${chartState.showOiSeasonal ? 'checked' : ''}>
-        <span>OI Seasonal</span>
-      </label>
-      <label class="cot-filter-box ${hedgeSupported ? '' : 'disabled'}" title="${hedgeTitle}">
-        <input type="checkbox" data-cot-hedging ${chartState.cotHedging && hedgeSupported ? 'checked' : ''} ${hedgeSupported ? '' : 'disabled'}>
-        <span>COT Hedging${hedgeSupported ? ' ' + RANGE_SHORT[rg] : ''}</span>
-      </label>
+    <div class="chart-filter-group">${panesMenuHtml('overview',
+      paneBox('showVolume', 'Volume', chartState.showVolume, 'Show or hide the volume pane')
+      + paneBox('showOi', 'Open Interest', showOi, 'Show or hide the Open Interest pane (CFTC reports)')
+      + paneBox('showCot', 'COT', showCot, 'Show or hide the COT net-position pane (CFTC reports)')
+      + paneBox('showSpread', 'Spread', chartState.showSpread, SPREAD_TOGGLE_TITLE)
+      + paneBox('showOiSeasonal', 'OI Seasonal', chartState.showOiSeasonal && showOi, OI_SEASONAL_TOGGLE_TITLE)
+      + paneBox('cotHedging', `COT Hedging ${hedgeSupported ? RANGE_SHORT[rg] : '(6M or 1Y)'}`, chartState.cotHedging && hedgeSupported && showCot, hedgeTitle, !hedgeSupported),
+      [chartState.showVolume, showOi, showCot, chartState.showSpread].filter(Boolean).length)}
     </div>
   </div>`;
 }
@@ -2742,6 +3032,7 @@ function bindChartControls(cfg) {
     b.onclick = () => {
       if (b.dataset.chartMode === 'continuous') {
         chartState.chartMode = 'continuous';
+        chartState._contractBefore5y = false;   // the user's own pick now, not 5Y's stand-in
         loadChart(cfg);
         renderTable(cfg);
         // The drawn symbol changed, so the live overlay has to be re-pointed (live.js). Only
@@ -2761,13 +3052,24 @@ function bindChartControls(cfg) {
   document.querySelectorAll('.ctrl-btn[data-chart-front]').forEach(b => {
     b.onclick = () => selectCurveContract(Number(b.dataset.chartFront));
   });
+  document.querySelectorAll('.ctrl-btn[data-close-basis]').forEach(b => {
+    b.onclick = () => setCloseBasis('overview', b.dataset.closeBasis);
+  });
   document.querySelectorAll('.ctrl-btn[data-iv]').forEach(b => {
     b.onclick = () => { chartState.interval = b.dataset.iv; loadChart(cfg); };
   });
   document.querySelectorAll('.ctrl-btn[data-rg]').forEach(b => {
     b.onclick = () => {
       const modeBefore = chartState.chartMode;
+      const rangeBefore = chartState.range;
       chartState.range = b.dataset.rg;
+      // Back from 5Y: the contract it stood in for returns. Leaving it on continuous changed the
+      // price in the chart head (natural gas: 3.125 to 3.444) with nothing said.
+      if (rangeBefore === '5y' && chartState.range !== '5y' && chartState._contractBefore5y) {
+        chartState._contractBefore5y = false;
+        activateSelectedContract(cfg, true);
+        return;
+      }
       if (chartState.range === '5y') {
         chartState.cotHedging = false;
         // A single contract spans only months, so its 5Y view is identical to 12M
@@ -2777,6 +3079,7 @@ function bindChartControls(cfg) {
         // to switch back.
         if (chartState.chartMode === 'contract') {
           chartState.chartMode = 'continuous';
+          chartState._contractBefore5y = true;
           renderTable(cfg);
         }
       }
@@ -2787,17 +3090,14 @@ function bindChartControls(cfg) {
       if (chartState.chartMode !== modeBefore && typeof restartLiveLayer === 'function') restartLiveLayer();
     };
   });
-  document.querySelectorAll('input[data-cot-hedging]').forEach(b => {
-    b.onchange = () => { chartState.cotHedging = b.checked; loadChart(cfg); };
-  });
-  document.querySelectorAll('input[data-show-volume]').forEach(b => {
-    b.onchange = () => { chartState.showVolume = b.checked; loadChart(cfg); };
-  });
-  document.querySelectorAll('input[data-show-spread]').forEach(b => {
-    b.onchange = () => { chartState.showSpread = b.checked; loadChart(cfg); };
-  });
-  document.querySelectorAll('input[data-show-oi-seasonal]').forEach(b => {
-    b.onchange = () => { chartState.showOiSeasonal = b.checked; loadChart(cfg); };
+  document.querySelectorAll('input[data-pane]').forEach(b => {
+    b.onchange = () => {
+      chartState[b.dataset.pane] = b.checked;
+      // Both are drawn INSIDE another pane, which has to be on for them to show.
+      if (b.checked && b.dataset.pane === 'showOiSeasonal') chartState.showOi = true;
+      if (b.checked && b.dataset.pane === 'cotHedging') chartState.showCot = true;
+      loadChart(cfg);
+    };
   });
 }
 

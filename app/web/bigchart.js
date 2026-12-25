@@ -22,7 +22,8 @@ let bigChartState = { key: null, tf: 'd1', interval: 'daily', range: '5y',
   _tfBeforeHedge: null,
   // Default to the front-month (lead) contract; selectBigChartMarket resolves it per market and
   // falls back to continuous for markets with no tradable contract (USDX proxy, crypto, indices).
-  chartMode: 'contract', contractSymbol: null, contractLabel: null };
+  chartMode: 'contract', contractSymbol: null, contractLabel: null,
+  closeBasis: readCloseBasis('bigchart') };   // 'settle' | 'last' — this tab's own pick (chart.js)
 let _bigChartInited = false;
 
 // [id, interval, label, range, hidden]. The id is the button identity (6M/12M/D1 are all 'daily',
@@ -91,46 +92,58 @@ function toggleBigChartSidebar() {
 function renderBigChartTfBar() {
   const bar = document.getElementById('bigchartTfBar');
   if (!bar) return;
+  const restoreFocus = keepFocusIn(bar);
+  // By interval, not by id: COT Hedging sits on one of the hidden 6M / 1Y entries, which draw daily
+  // candles, and by id no button was active then.
   bar.innerHTML = BIGCHART_TFS.filter(t => !t[4]).map(([id, interval, label]) =>
-    `<button class="fx-timeframe-btn${bigChartState.tf === id ? ' active' : ''}" type="button" onclick="setBigChartTf('${id}')">${label}</button>`
+    `<button class="fx-timeframe-btn${bigChartState.interval === interval ? ' active' : ''}" type="button" data-focus-key="tf-${id}" onclick="setBigChartTf('${id}')">${label}</button>`
   ).join('');
+  restoreFocus();
 }
 
-// Volume / OI / COT / COT Hedging 6M / COT Hedging 1Y / Spread indicator toggles (Charts tab). OI and
-// COT are CFTC report data (twice a week), so those two are disabled (greyed) outside Daily/Weekly. The two COT
-// Hedge toggles re-scale the COT pane to a trailing hedging window — one per window length. The
-// active window IS the current range, so no extra state: each toggle just shows COT and sets its
-// timeframe (6M/12M), which makes them mutually exclusive and always clickable. Leaving 6M/12M
-// clears hedging (see setBigChartTf), so neither box is ever "checked but inert". Handlers mutate
+// The Panes control (Charts tab): the same boxes as on Futures (panesMenuHtml in chart.js), here
+// always behind its button, because this row also carries contract, close, interval and indicators.
+// OI and COT are CFTC report data (twice a week), so those are disabled (greyed) outside
+// Daily/Weekly. COT Hedging re-scales the COT pane to a trailing window of 6 months or a year. The
+// active window IS the current range, so no extra state: switching it on or picking a window shows
+// COT and sets the timeframe. Leaving 6M/12M clears hedging (see setBigChartTf), so the box is
+// never "checked but inert". Handlers mutate
 // bigChartState and re-render through renderBigChart — the maximize/state-swap path — NOT loadChart
 // directly like the Futures bindChartControls does, which would render into the global chartState.
 function renderBigChartIndicatorBar() {
   const bar = document.getElementById('bigchartIndicatorBar');
   if (!bar) return;
-  const oiCotAvail = paneShowsOiCot(bigChartState.interval);
-  const box = (key, label, checked, title, disabled = false) =>
+  const restoreFocus = keepFocusIn(bar);
+  const st = bigChartState;
+  const oiCotAvail = paneShowsOiCot(st.interval);
+  const cftc = title => (oiCotAvail ? title : 'Needs the Daily or Weekly timeframe (CFTC reports come twice a week)');
+  const box = (key, label, on, title, disabled = false) =>
     `<label class="cot-filter-box${disabled ? ' disabled' : ''}" title="${title}">`
-    + `<input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleBigChartIndicator('${key}', this.checked)">`
+    + `<input type="checkbox" data-focus-key="pane-${key}" ${on ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleBigChartIndicator('${key}', this.checked)">`
     + `<span>${label}</span></label>`;
-  const cftcTitle = oiCotAvail ? null : 'Needs the Daily or Weekly timeframe (CFTC reports come twice a week)';
-  bar.innerHTML =
-    box('showVolume', 'Volume', bigChartState.showVolume, 'Show or hide the volume pane') +
-    box('showOi', 'OI', bigChartState.showOi && oiCotAvail,
-        cftcTitle || 'Show or hide the Open Interest pane (CFTC reports)', !oiCotAvail) +
-    box('showCot', 'COT', bigChartState.showCot && oiCotAvail,
-        cftcTitle || 'Show or hide the COT net-position pane (CFTC reports)', !oiCotAvail) +
-    box('showOiSeasonal', 'OI Seasonal', bigChartState.showOiSeasonal && oiCotAvail,
-        cftcTitle || OI_SEASONAL_TOGGLE_TITLE, !oiCotAvail) +
-    box('hedge6m', 'COT Hedging 6M', bigChartState.cotHedging && bigChartState.range === '6m',
-        'Switches to the last 6 months and colours each COT report against their midpoint: green above, red below. The same read as the Screener&rsquo;s COT Hedging column') +
-    box('hedge12m', 'COT Hedging 1Y', bigChartState.cotHedging && bigChartState.range === '12m',
-        'Switches to the last year and colours each COT report against its midpoint: green above, red below. The Screener&rsquo;s COT Hedging column reads 6 months') +
-    box('showSpread', 'Spread', bigChartState.showSpread, SPREAD_TOGGLE_TITLE) +
-    box('showDividers', 'Dividers', bigChartState.showDividers, 'Vertical period dividers — one per month on Daily, one per year on Weekly/Monthly/Quarterly');
+  const hedge = st.cotHedging && (st.range === '6m' || st.range === '12m');
+  const win = (key, range, label, title) =>
+    `<button class="fx-timeframe-btn${hedge && st.range === range ? ' active' : ''}" type="button" data-focus-key="${key}" aria-pressed="${hedge && st.range === range}" title="${title}" onclick="toggleBigChartIndicator('${key}', true)">${label}</button>`;
+  bar.innerHTML = panesMenuHtml('bigchart',
+    box('showVolume', 'Volume', st.showVolume, 'Show or hide the volume pane')
+    + box('showOi', 'Open Interest', st.showOi && oiCotAvail, cftc('Show or hide the Open Interest pane (CFTC reports)'), !oiCotAvail)
+    + box('showCot', 'COT', st.showCot && oiCotAvail, cftc('Show or hide the COT net-position pane (CFTC reports)'), !oiCotAvail)
+    + box('showSpread', 'Spread', st.showSpread, SPREAD_TOGGLE_TITLE)
+    + box('showOiSeasonal', 'OI Seasonal', st.showOiSeasonal && st.showOi && oiCotAvail, cftc(OI_SEASONAL_TOGGLE_TITLE), !oiCotAvail)
+    + `<div class="panes-hedge">`
+      + box(hedge && st.range === '12m' ? 'hedge12m' : 'hedge6m', 'COT Hedging', hedge,
+          'Colours each COT report against the midpoint of its trailing window: green above, red below. Switches the chart to that window')
+      + `<div class="fx-timeframe-bar" role="group" aria-label="COT Hedging window">`
+      + win('hedge6m', '6m', '6M', 'The last 6 months: the same read as the Screener&rsquo;s COT Hedging column')
+      + win('hedge12m', '12m', '1Y', 'The last year. The Screener&rsquo;s COT Hedging column reads 6 months')
+      + `</div></div>`
+    + box('showDividers', 'Dividers', st.showDividers, 'Vertical period dividers: one per month on Daily, one per year on Weekly, Monthly and Quarterly'),
+    [st.showVolume, st.showOi && oiCotAvail, st.showCot && oiCotAvail, st.showSpread].filter(Boolean).length);
+  restoreFocus();
 }
 
 function toggleBigChartIndicator(key, on) {
-  // Virtual hedging toggles: each picks its trailing window and turns the COT Hedging Program on.
+  // The two hedging windows: each picks its trailing window and turns the COT Hedging Program on.
   // The active window IS the current range (no extra state) — so turning one on just shows COT and
   // sets the timeframe; selecting the other moves off this one's range, making them exclusive.
   if (key === 'hedge6m' || key === 'hedge12m') {
@@ -199,18 +212,21 @@ function renderBigChartTaBar() {
   const dim = (typeof indicatorsHidden === 'function' && indicatorsHidden()) ? ' ta-hidden' : '';
   const chips = (bigChartState.indicators || []).map(ind => {
     const col = indicatorColor(ind);
-    return `<span class="ta-chip${dim}" title="Click to edit · ✕ to remove" onclick="openBigChartIndicatorSettings('${ind.id}', this)">`
-      + `<span class="ta-chip-dot" style="background:${col}"></span>`
-      + `<span class="ta-chip-label">${esc(indicatorChipLabel(ind))}</span>`
-      + `<button class="ta-chip-x" type="button" title="Remove" onclick="event.stopPropagation();removeBigChartIndicator('${ind.id}')" aria-label="Remove indicator">✕</button>`
+    const name = esc(indicatorChipLabel(ind));
+    return `<span class="ta-chip${dim}" id="ta-chip-${ind.id}">`
+      + `<button class="ta-chip-main" type="button" title="Edit ${name}" aria-haspopup="dialog" aria-expanded="false" data-focus-key="ta-${ind.id}" onclick="openBigChartIndicatorSettings('${ind.id}', this.parentNode)">`
+      + `<span class="ta-chip-dot" style="background:${col}"></span><span class="ta-chip-label">${name}</span></button>`
+      + `<button class="ta-chip-x" type="button" title="Remove" onclick="removeBigChartIndicator('${ind.id}')" aria-label="Remove ${name}">✕</button>`
       + `</span>`;
   }).join('');
+  const restoreFocus = keepFocusIn(bar);
   bar.innerHTML = chips
-    + `<button class="ta-add-btn" type="button" onclick="toggleBigChartIndicatorMenu(this)" title="Add a technical indicator" aria-label="Add indicator">+ Indicators ▾</button>`;
+    + `<button class="ta-add-btn" type="button" data-focus-key="ta-add" aria-haspopup="true" aria-expanded="false" onclick="toggleBigChartIndicatorMenu(this)" title="Add a technical indicator">+ Indicators <span aria-hidden="true">▾</span></button>`;
+  restoreFocus();
 }
 
 // ── add-menu flyout ──
-function closeBigChartIndicatorMenu() { const m = document.getElementById('bigchartTaMenu'); if (m) m.remove(); }
+function closeBigChartIndicatorMenu() { removeFlyout('bigchartTaMenu', '.ta-add-btn'); }
 function toggleBigChartIndicatorMenu(btn) {
   if (document.getElementById('bigchartTaMenu')) { closeBigChartIndicatorMenu(); return; }
   closeBigChartIndicatorSettings();
@@ -224,6 +240,7 @@ function toggleBigChartIndicatorMenu(btn) {
   ).join('');
   document.body.appendChild(fly);
   _positionFlyout(fly, btn);
+  openFlyout(fly, '.ta-add-btn', closeBigChartIndicatorMenu);
 }
 function addBigChartIndicator(type) {
   if (typeof INDICATOR_DEFS === 'undefined' || !INDICATOR_DEFS[type]) return;
@@ -239,7 +256,10 @@ function removeBigChartIndicator(id) {
 }
 
 // ── per-instance settings popover (period/source/colour/delete) ──
-function closeBigChartIndicatorSettings() { const p = document.getElementById('bigchartTaPop'); if (p) p.remove(); }
+function closeBigChartIndicatorSettings() {
+  const p = document.getElementById('bigchartTaPop');
+  if (p) removeFlyout('bigchartTaPop', `#ta-chip-${p.dataset.id} .ta-chip-main`);
+}
 function openBigChartIndicatorSettings(id, chipEl) {
   if (document.getElementById('bigchartTaPop')) { closeBigChartIndicatorSettings(); return; }
   closeBigChartIndicatorMenu();
@@ -256,13 +276,15 @@ function openBigChartIndicatorSettings(id, chipEl) {
     return `<label class="ta-pop-row"><span>${esc(f.label)}</span><input type="number" min="1" step="${step}" value="${esc(String(p[f.key]))}" onchange="updateBigChartIndicatorParam('${id}','${f.key}',this.value,'${f.kind}')"></label>`;
   }).join('');
   const pop = document.createElement('div');
-  pop.id = 'bigchartTaPop'; pop.className = 'ta-flyout ta-pop';
+  pop.id = 'bigchartTaPop'; pop.className = 'ta-flyout ta-pop'; pop.dataset.id = id;
+  pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', `${indicatorChipLabel(ind)} settings`);
   pop.innerHTML = `<div class="ta-pop-head">${esc(indicatorChipLabel(ind))}</div>`
     + fieldHtml
     + `<label class="ta-pop-row"><span>Colour</span><input type="color" value="${esc(indicatorColor(ind))}" onchange="updateBigChartIndicatorColor('${id}',this.value)"></label>`
     + `<button class="ta-pop-del" type="button" onclick="removeBigChartIndicator('${id}')">Remove</button>`;
   document.body.appendChild(pop);
   _positionFlyout(pop, chipEl);
+  openFlyout(pop, `#ta-chip-${id} .ta-chip-main`, closeBigChartIndicatorSettings);
 }
 function updateBigChartIndicatorParam(id, key, value, kind) {
   const ind = (bigChartState.indicators || []).find(i => i.id === id);
@@ -338,12 +360,25 @@ function renderBigChartContractBar() {
   const idx = cfg ? frontContractIndex(cfg.contracts || []) : -1;
   const hasFront = idx >= 0 && cfg && cfg.contracts && cfg.contracts[idx] && !!cfg.contracts[idx].yf_symbol;
   const mode = bigChartState.chartMode === 'contract' ? 'frontMonth' : 'continuous';
+  const restoreFocus = keepFocusIn(bar);
   const btn = (val, label, disabled, title) =>
-    `<button class="fx-timeframe-btn${mode === val ? ' active' : ''}${disabled ? ' disabled' : ''}" type="button" ${disabled ? 'disabled' : ''} onclick="setBigChartContractMode('${val}', true)" title="${title}">${label}</button>`;
+    `<button class="fx-timeframe-btn${mode === val ? ' active' : ''}${disabled ? ' disabled' : ''}" type="button" data-focus-key="mode-${val}" ${disabled ? 'disabled' : ''} onclick="setBigChartContractMode('${val}', true)" title="${title}">${label}</button>`;
   bar.innerHTML =
     btn('continuous', 'Continuous', false, 'Native front-month continuous series') +
     btn('frontMonth', 'Front Month', !hasFront,
         hasFront ? 'Switch to the highest-volume front-month contract' : 'No tradable front-month contract for this market');
+  restoreFocus();
+  renderBigChartCloseBar();   // Last trade exists for a single contract only
+}
+
+// Close: Settle | Last trade — see "Close: Settle | Last trade" in chart.js.
+function renderBigChartCloseBar() {
+  const bar = document.getElementById('bigchartCloseBar');
+  if (!bar) return;
+  const restoreFocus = keepFocusIn(bar);
+  bar.innerHTML = '<span class="ctrl-label">Close</span>' + closeBasisButtons(bigChartState, (val, label, active, disabled, title) =>
+    `<button class="fx-timeframe-btn${active ? ' active' : ''}${disabled ? ' disabled' : ''}" type="button" data-focus-key="close-${val}" ${disabled ? 'disabled' : ''} onclick="setCloseBasis('bigchart', '${val}')" title="${title}">${label}</button>`);
+  restoreFocus();
 }
 
 // Switch the visible source. Front-month lazy-loads the lead contract's own daily history via
@@ -423,18 +458,16 @@ function bigChartActiveSymbol() {
 // legend gone at a 1536x730 window, 329px at 1536x480, and every viewport below ~854px tall drew
 // the identical chart because the old 280 floor had already bound.)
 // The number is chosen from where it stops fitting, not by feel. Everything outside the price
-// pane is fixed: head 152 + main padding 38 + chart chrome 93 + axis band 30 + panes 196 + 6
-// slack + the 58px header = 573, so the three-pane layout fits a viewport of 573 + floor.
-//   280 -> needs 853px   200 -> needs 773px   160 -> needs 733px
-// A maximised Edge window on a 1080p screen at 125% scaling — the reported setup — is about
-// 730 CSS px tall, so 160 is what makes that case fit with all three panes open. It only ever
-// binds when the window is that short AND OI+COT are both on; close one and the pane goes back
-// to filling the window. Do not raise it back without redoing that arithmetic.
+// pane is fixed, and since the head and the controls take one row each (2026-12-25) that is about
+// 517px with OI + COT open: the layout fits a window from 680px on, and one from 780px on with
+// Volume open as well (measured at 1440 wide). A maximised Edge window on a 1080p screen at 125%
+// scaling — the reported setup — is about 730 CSS px tall, so OI + COT fit there and 160 is not
+// reached. Do not raise it without measuring again.
 const BIGCHART_MIN_PRICE_H = 160;
 
 // Swap the global chartState for ours, render through the shared engine, restore.
 // loadChart is fully synchronous, so nothing observes the swapped value mid-flight.
-function renderBigChart(cfg) {
+function renderBigChart(cfg, refit = true) {
   if (!cfg) return;
   // Maximize so the WHOLE chart fits the viewport with no page scroll. Size the price pane
   // from the real geometry: measure the non-svg overhead (section-row label + legend + the
@@ -442,7 +475,7 @@ function renderBigChart(cfg) {
   // the section-row + svg + legend land exactly inside the window.
   const body = document.getElementById('bigchartBody');
   const main = body && body.closest('.bigchart-main');
-  let priceH = 480;
+  let priceH = 480, overheadUsed = 0;
   if (body) {
     const bodyTop = body.getBoundingClientRect().top;
     // Overhead = the body's non-svg chrome (section row above the chart + legend below + padding).
@@ -461,6 +494,7 @@ function renderBigChart(cfg) {
       const below = legend ? (legend.getBoundingClientRect().bottom - svgR.bottom) : 0;
       overhead = (svgR.top - bodyTop) + below + padBottom;
     }
+    overheadUsed = overhead;
     const mainPadBottom = main ? (parseFloat(getComputedStyle(main).paddingBottom) || 0) : 0;
     // Height budget from .bigchart-main's OWN box, never window.innerHeight. Two reasons, both
     // of which showed up only off a Mac: (1) .bigchart-main is scrollable now (see below), and
@@ -485,6 +519,18 @@ function renderBigChart(cfg) {
     loadChart(cfg, { bodyId: 'bigchartBody', symId: 'bigchartSym', controls: false, panes: true, rollMarkers: false, priceH, wheelZoom: true, initialBars, drawings: true, rerender: () => renderBigChart(cfg) });
   } finally {
     chartState = saved;
+  }
+  // The overhead came off the previous render. A pane switched on can wrap the legend onto another
+  // line, and the chart then stood that line (13px) past the window until the next render.
+  if (refit && body) {
+    const svg = body.querySelector('.chart-svg-wrap svg');
+    const legend = svg && svg.closest('.chart-svg-wrap').nextElementSibling;
+    if (svg) {
+      const r = svg.getBoundingClientRect();
+      const now = (r.top - body.getBoundingClientRect().top) + (legend ? legend.getBoundingClientRect().bottom - r.bottom : 0)
+        + (parseFloat(getComputedStyle(body).paddingBottom) || 0);
+      if (Math.abs(now - overheadUsed) > 1) return renderBigChart(cfg, false);
+    }
   }
   // The drawing strip is 15 fixed icon buttons — 538px of them. That is TALLER than the chart on
   // any window below ~786px, and .bigchart-chartwrap is a stretch row, so the strip (not the

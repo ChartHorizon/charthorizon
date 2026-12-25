@@ -22,6 +22,27 @@ function fxCommonLatestDate(maps) {
   return best;
 }
 
+// The Forex tab opened this pair's chart: size it here too.
+function setPositionSizePair(base, quote) {
+  const v = `${base}|${quote}`;
+  if (!FX_PAIR_ORDER.some(([b, q]) => `${b}|${q}` === v)) return;
+  psizePair = v;
+  const sel = document.getElementById('psizePair');
+  if (sel && sel.options.length) sel.value = v;
+  renderPositionSize();
+}
+
+// The headline is in the largest unit that does not round to nothing: a 100 USD account read
+// "0.00 lots" with the real size in the small print.
+function positionSizeText(units) {
+  const all = [[100000, 'lots'], [1000, 'micro lots'], [1, 'units']];
+  const [per, name] = all.find(([n]) => units / n >= 0.01) || all[2];
+  const rest = per === 100000
+    ? `${psizeFmt(units, 0)} units · ${psizeFmt(units / 10000, 2)} mini · ${psizeFmt(units / 1000, 2)} micro`
+    : `${psizeFmt(units, units < 10 ? 2 : 0)} units · less than 0.01 lots`;
+  return [`${psizeFmt(units / per, 2)} ${name}`, rest];
+}
+
 async function renderPositionSize() {
   const resEl = document.getElementById('psizeResult');
   if (!resEl) return;
@@ -55,11 +76,10 @@ async function renderPositionSize() {
   const baseToAcct = baseUsd / acctUsd;
   const riskAmount = balance * riskPct / 100;
   const units = riskAmount / (stopPips * pipSize * quoteToAcct);
-  const lots = units / 100000;
   const pipValuePerLot = pipSize * 100000 * quoteToAcct;
   const notional = units * baseToAcct;
   const cells = [
-    ['Position size', `${psizeFmt(lots, 2)} lots`, `${psizeFmt(units, 0)} units · ${psizeFmt(units / 10000, 2)} mini · ${psizeFmt(units / 1000, 2)} micro`, true],
+    ['Position size', ...positionSizeText(units), true],
     ['Risk amount', `${psizeFmt(riskAmount, 2)} ${psizeAcct}`, `${psizeFmt(riskPct, 2)}% of ${psizeFmt(balance, 2)} ${psizeAcct}`, false],
     ['Pip value / lot', `${psizeFmt(pipValuePerLot, 2)} ${psizeAcct}`, 'per standard lot (100k units)', false],
     ['Notional value', `${psizeFmt(notional, 0)} ${psizeAcct}`, `${base}/${quote} at end-of-day rate`, false],

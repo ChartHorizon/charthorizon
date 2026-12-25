@@ -29,17 +29,19 @@ let _appliedGenDate = (window.__CONFIG__ && window.__CONFIG__.genDate) || '';
 let _appliedDataVersion = (window.__CONFIG__ && window.__CONFIG__.dataVersion) || '';
 let _appliedFinishedAt = '';
 let _lastRefreshFinishedAt = '';   // the newest finished_at any status read has carried
-// The idle label says when the board last refreshed ("Updated 12:10", "Updated Fri 23:31")
+// The idle label says when the board last refreshed ("Updated 12:10 PM", "Updated Fri 11:31 PM")
 // instead of a bare "Refresh" beside the button that already says so. finished_at is the
 // server's local time without an offset — the same machine as this browser — so it is read as
 // local. Absolute, not "2 h ago": it stays true without a timer re-rendering it.
 function _refreshIdleLabel() {
   const t = _lastRefreshFinishedAt ? new Date(_lastRefreshFinishedAt) : null;
   if (!t || isNaN(t)) return 'Refresh';
-  const hm = t.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const today = new Date();
-  const sameDay = t.getFullYear() === today.getFullYear() && t.getMonth() === today.getMonth() && t.getDate() === today.getDate();
-  return 'Updated ' + (sameDay ? hm : t.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + hm);
+  // Same clock as the header's own (12-hour, the time zone picked in Settings): the two stand
+  // side by side.
+  const timeZone = resolveTimezone();
+  const hm = t.toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' });
+  const day = d => d.toLocaleDateString('en-US', { timeZone });
+  return 'Updated ' + (day(t) === day(new Date()) ? hm : t.toLocaleDateString('en-US', { timeZone, weekday: 'short' }) + ' ' + hm);
 }
 const REFRESH_POLL_RUNNING_MS = 1000;       // tight cadence while a refresh runs (progress bar)
 const REFRESH_POLL_IDLE_MS = 60 * 1000;     // cheap heartbeat to notice the next daily refresh
@@ -47,8 +49,21 @@ const REFRESH_POLL_IDLE_MS = 60 * 1000;     // cheap heartbeat to notice the nex
 
 function _wlRefreshNodes() { return document.querySelectorAll('[data-watchlist-refresh]'); }
 
+// Start, end and failure of a refresh for a screen reader. The label itself names a new market
+// every second and would talk through the whole run.
+let _refreshSpoken = '';
+function _announceRefresh(state) {
+  const el = document.getElementById('refreshStatus');
+  if (!el || state === _refreshSpoken) return;
+  const was = _refreshSpoken;
+  _refreshSpoken = state;
+  if (state === 'running') el.textContent = 'Updating data';
+  else if (was === 'running') el.textContent = state === 'error' ? 'Update failed' : 'Data updated';
+}
+
 function renderRefreshProgress(status) {
   const state = (status && status.state) || 'idle';
+  _announceRefresh(state);
   const running = state === 'running';
   const total = Number(status && status.total) || 0;
   const done = Number(status && status.done) || 0;

@@ -88,6 +88,16 @@ class BoardEncodingTest(_BoardBase):
                 self.assertEqual(text, old.getvalue())
 
 
+class BoardIndexTest(_BoardBase):
+    def test_every_market_carries_the_ticker_the_search_matches(self):
+        self.generate()
+        with open(os.path.join("ff_data", "config.js"), encoding="utf-8") as f:
+            text = f.read()
+        config = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        self.assertEqual({k: v["ticker"] for k, v in config["index"].items()},
+                         {k: COMMODITIES[k]["yf_root"] for k in KEYS})
+
+
 class SeasonalCurvesOnceTest(_BoardBase):
     def test_each_market_s_curves_are_built_once_per_run(self):
         with mock.patch.object(screener, "_seasonal_distinct_curves",

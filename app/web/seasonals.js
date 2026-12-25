@@ -9,7 +9,7 @@ async function selectSeasonalsMarket(key) {
 
 function seasonalMonthDay(dayIndex) {
   const d = new Date(Date.UTC(2021, 0, 1 + Math.max(0, Math.min(364, dayIndex))));
-  return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 // dayOfYearNoLeap / seasonalYear live in core.js — the OI seasonal overlay reads the same grid.
@@ -223,13 +223,13 @@ function renderSeasonalChart(cfg, history) {
     const markerOpacity = markerDark ? 0.55 : 0.28;
     const label = 'Today';
     const title = `Today · ${today.label}`;
-    const labelW = Math.max(42, label.length * 5.2 + 10);
+    const labelW = Math.max(42, svgTextWidth(label, 10, 600) + 12);
     const labelX = Math.max(padL, Math.min(W - padR - labelW, x - labelW / 2));
     const labelY = H - padB + 4;
     currentDateSvg = `<g class="seasonal-current-date"><title>${esc(title)}</title>
       <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(H-padB).toFixed(1)}" stroke="${markerStroke}" stroke-width="1" stroke-dasharray="3,5" opacity="${markerOpacity}"/>
-      <rect x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" width="${labelW.toFixed(1)}" height="14" rx="3" fill="#fde68a" stroke="#f59e0b" opacity="1"/>
-      <text x="${(labelX + labelW / 2).toFixed(1)}" y="${(labelY + 10).toFixed(1)}" font-size="8.5" fill="#334155" font-family="Geist, system-ui, sans-serif" font-weight="600" text-anchor="middle">${esc(label)}</text>
+      <rect x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" width="${labelW.toFixed(1)}" height="15" rx="3" fill="#fde68a" stroke="#f59e0b" opacity="1"/>
+      <text x="${(labelX + labelW / 2).toFixed(1)}" y="${(labelY + 11).toFixed(1)}" font-size="10" fill="#334155" font-family="Geist, system-ui, sans-serif" font-weight="600" text-anchor="middle">${esc(label)}</text>
     </g>`;
   }
   const crosshairCurves = curves.map(curve => ({
@@ -270,22 +270,31 @@ function renderSeasonalChart(cfg, history) {
     return item;
   }).join('');
 
-  const dataStart = cleanHistory[0].date;
-  const dataEnd = cleanHistory[cleanHistory.length - 1].date;
+  // Which years the curves average, not where the file ends: the seasonal history is fetched once a
+  // year, and "Data ... to 2026-06-01" read as a stale board under a header settled in December.
+  const firstYear = Math.min(...curves.map(c => c.data.startYear));
+  const lastYear = Math.max(...curves.map(c => c.data.endYear));
   const meta = INDEX[seasonalState.key] || {};
-  if (title) title.textContent = `${meta.display_name || cfg.display_name} Seasonality`;
+  if (title) title.textContent = 'Average year';   // the market is the page title right above
   const rollAdjusted = cleanHistory.some(row => row.roll);
-  if (metaEl) metaEl.textContent = `Data ${dataStart} to ${dataEnd} · yfinance continuous history${rollAdjusted ? ' · contract-roll gaps removed' : ''} · % from the year's first session`;
+  if (metaEl) metaEl.textContent = `Averages of complete years ${firstYear}–${lastYear} · % from the year's first session${rollAdjusted ? ' · contract-roll gaps removed' : ''}`;
   document.getElementById('seasonalsTitle').textContent = meta.display_name || 'Seasonals';
 
+  // What the chart says today, for a reader who cannot see it: each curve's level at today's date.
+  const levelsToday = today ? curves.map(c => {
+    const v = c.data.points[today.dayIndex];
+    return Number.isFinite(v) ? `${c.labelKey} ${v >= 100 ? '+' : ''}${(v - 100).toFixed(1)}%` : null;
+  }).filter(Boolean) : [];
+  const ariaSummary = `Average year of ${meta.display_name || cfg.display_name}, complete years ${firstYear} to ${lastYear}`
+    + (levelsToday.length ? `. At today's date: ${levelsToday.join(', ')}` : '');
+
   body.innerHTML = `<div class="seasonals-chart-wrap">
-    <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="xMinYMin meet">
+    <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="xMinYMin meet" role="img" aria-label="${esc(ariaSummary)}">
       <rect x="0" y="0" width="${W}" height="${H}" fill="${CHART_THEME.bg}" rx="7"/>
       ${grid}
       ${legend}
       ${paths}
       ${currentDateSvg}
-      <text x="${padL}" y="${H-4}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">Seasonal average performance from first trading day of year</text>
     </svg>
   </div>`;
   bindSeasonalsCrosshair(body.querySelector('.seasonals-chart-wrap'), {
@@ -321,7 +330,7 @@ function bindSeasonalsCrosshair(wrap, cfg) {
     return { g, rect, text };
   }
   function setLabel(tag, textValue, x, y, align = 'left') {
-    const width = Math.max(42, textValue.length * 6 + 10);
+    const width = Math.max(42, svgTextWidth(textValue, 11, 600) + 12);
     const offset = align === 'right' ? -width : align === 'center' ? -width / 2 : 0;
     tag.g.style.display = '';
     tag.g.setAttribute('transform', `translate(${x.toFixed(1)},${y.toFixed(1)})`);
@@ -417,7 +426,6 @@ async function renderSeasonalsPage(key = seasonalState.key || currentKey) {
   const meta = INDEX[key];
   if (!meta) return;
   document.getElementById('seasonalsTitle').textContent = meta.display_name;
-  document.getElementById('seasonalsChartTitle').textContent = `${meta.display_name} Seasonality`;
 
   const catData = await loadCategory(meta.slug);
   const cfg = catData && catData[key];
@@ -570,6 +578,11 @@ async function renderSeasonalWindows() {
   const from = isoAddDays(todayIso, -SEASONAL_WINDOWS_PAST_DAYS);
   const to = isoAddDays(todayIso, range);
   const rows = seasonalWindowRows(screenerData, todayIso, range);
+  const metaEl = document.getElementById('seasonalWindowsMeta');
+  if (metaEl) {
+    const span = range === 28 ? '4 weeks' : range === 56 ? '8 weeks' : '3 months';
+    metaEl.textContent = `${rows.length} of ${screenerData.length} markets have a window in the next ${span} · sorted by next change`;
+  }
   if (!rows.length) {
     body.innerHTML = '<div class="seasonals-empty seasonal-windows-empty">No seasonal windows in this range.</div>';
     return;
@@ -579,7 +592,10 @@ async function renderSeasonalWindows() {
   const bodyStyle = window.getComputedStyle(body);
   const padX = (Number.parseFloat(bodyStyle.paddingLeft) || 0) + (Number.parseFloat(bodyStyle.paddingRight) || 0);
   const W = Math.max(560, Math.floor((rect.width || body.clientWidth || 980) - padX));
-  const labelW = 150, padR = 14, padT = 30, padB = 8, rowH = 26, barH = 16;
+  // The label column fits the longest name in the weight of the selected row: at a fixed 150px
+  // "Natural Gas (Henry Hub)" ran out of the SVG once it was bold.
+  const labelW = Math.ceil(Math.max(...rows.map(r => svgTextWidth(r.name, 12, 700)))) + 20;
+  const padR = 14, padT = 30, padB = 8, rowH = 26, barH = 16;
   const H = padT + rows.length * rowH + padB;
   const plotW = W - labelW - padR;
   const totalDays = isoDaysBetween(from, to) + 1;
@@ -614,7 +630,7 @@ async function renderSeasonalWindows() {
   const today = `<line class="sw-today" x1="${tx}" x2="${tx}" y1="${padT - 6}" y2="${H - padB}"/>`;
 
   const selected = seasonalState.key;
-  const textW = s => s.length * 6.4 + 14;
+  const textW = s => svgTextWidth(s, 11, 600) + 12;
   const barTexts = [];   // drawn above the today line, which would otherwise run through them
   const rowSvg = rows.map((row, i) => {
     const y0 = padT + i * rowH;
@@ -627,26 +643,29 @@ async function renderSeasonalWindows() {
       const len = isoDaysBetween(run.realStart, run.realEnd) + 1;
       const tip = `${row.name} · ${word} · ${seasonalWindowDateLabel(run.realStart)} → ${seasonalWindowDateLabel(run.realEnd)} (${len} days)`;
       const fromTxt = run.realStart < run.start ? `from ${seasonalWindowDateLabel(run.realStart)}` : '';
-      const toTxt = run.realEnd > run.end ? `to ${seasonalWindowDateLabel(run.realEnd)}` : '';
+      // The end date stands at the bar's end whether the range cuts it or not: it is what the row
+      // is read for, and inside the range it was only in the tooltip.
+      const toTxt = `to ${seasonalWindowDateLabel(run.realEnd)}`;
       // Room for both cut-edge labels, else keep the one that looks ahead.
-      const showTo = toTxt && bw >= textW(toTxt);
+      const showTo = bw >= textW(toTxt);
       const showFrom = fromTxt && bw >= textW(fromTxt) + (showTo ? textW(toTxt) : 0);
       const ty = (by + barH / 2).toFixed(1);
-      if (showFrom) barTexts.push(`<text class="sw-bar-text" x="${(bx + 6).toFixed(1)}" y="${ty}" dominant-baseline="central">${esc(fromTxt)}</text>`);
-      if (showTo) barTexts.push(`<text class="sw-bar-text" x="${(bx + bw - 6).toFixed(1)}" y="${ty}" dominant-baseline="central" text-anchor="end">${esc(toTxt)}</text>`);
+      if (showFrom) barTexts.push(`<text class="sw-bar-text ${cls}" x="${(bx + 6).toFixed(1)}" y="${ty}" dominant-baseline="central">${esc(fromTxt)}</text>`);
+      if (showTo) barTexts.push(`<text class="sw-bar-text ${cls}" x="${(bx + bw - 6).toFixed(1)}" y="${ty}" dominant-baseline="central" text-anchor="end">${esc(toTxt)}</text>`);
       return `<g class="sw-bar-g"><title>${esc(tip)}</title>`
         + `<rect class="sw-bar ${cls}" x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH}" rx="3"/>`
         + '</g>';
     }).join('');
     const isSel = row.key === selected;
-    return `<g class="sw-row${isSel ? ' selected' : ''}" data-sw-key="${esc(row.key)}" tabindex="0" role="button" aria-label="${esc(`Show ${row.name} seasonality`)}">`
+    const spoken = row.runs.map(run => `${run.dir > 0 ? 'bullish' : 'bearish'} ${seasonalWindowDateLabel(run.realStart)} to ${seasonalWindowDateLabel(run.realEnd)}`).join(', ');
+    return `<g class="sw-row${isSel ? ' selected' : ''}" data-sw-key="${esc(row.key)}" tabindex="0" role="button" aria-label="${esc(`${row.name}: ${spoken}. Show its curves`)}">`
       + `<rect class="sw-row-hit" x="0" y="${y0}" width="${W}" height="${rowH}"/>`
       + `<text class="sw-label" x="${labelW - 10}" y="${(y0 + rowH / 2).toFixed(1)}" text-anchor="end" dominant-baseline="central">${esc(row.name)}</text>`
       + bars + '</g>';
   }).join('');
 
   body.innerHTML = `<div class="seasonal-windows-wrap">
-    <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="Geist, system-ui, sans-serif" role="img" aria-label="Seasonal windows of every market, ${seasonalWindowDateLabel(from)} to ${seasonalWindowDateLabel(to)}">
+    <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="Geist, system-ui, sans-serif" role="group" aria-label="Seasonal windows by market, ${seasonalWindowDateLabel(from)} to ${seasonalWindowDateLabel(to)}">
       ${week}${grid}
       <text class="sw-tick sw-today-label" x="${tx}" y="${padT - 12}" text-anchor="middle">Today</text>
       ${rowSvg}
@@ -677,7 +696,7 @@ async function renderSeasonalWindows() {
     if (!g) return;
     if (byKeyboard) _seasonalWindowsFocusKey = g.dataset.swKey;
     selectSeasonalsMarket(g.dataset.swKey);
-    if (!byKeyboard) document.querySelector('#seasonalsPage .seasonals-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!byKeyboard) document.querySelector('#seasonalsPage .seasonals-card')?.scrollIntoView({ behavior: scrollMotion(), block: 'start' });
   };
   body.onclick = evt => pick(evt.target, false);
   body.onkeydown = evt => {

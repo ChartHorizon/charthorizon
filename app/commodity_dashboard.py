@@ -785,6 +785,7 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
             "display_name": cfg["display_name"],
             "category": cat,
             "slug": _slug(cat),
+            "ticker": cfg["yf_root"],   # the market search matches it: ES, 6J, CL
         }
         spec = dict(CONTRACT_SPECS.get(key, {}))
         for private_key in SPEC_PRIVATE_KEYS:

@@ -22,7 +22,7 @@
 :root {
   /* base */
   --bg:#f4f6f8; --surface:#ffffff; --surface2:#eef1f5; --surface3:#e6eaf0;
-  --border:#e5e9ef; --border2:#d6dce5;
+  --border:#e5e9ef; --border2:#d6dce5; --input-border:#8492a6;   /* the edge of a field you type into: 3:1 on white */
   /* --muted darkened from #7b889b to clear WCAG AA (≥4.5:1) at the small, non-bold
      sizes it's used at; it carried every sub-label/legend/footnote and measured 3.2–3.6:1. */
   --text:#0e1822; --text2:#46586d; --muted:#5f6d7e; --neutral:#64748b;
@@ -54,6 +54,7 @@
   --chart-volume:#8b98aa; --chart-volume-bull:#0ea679; --chart-volume-bear:#e53e3e;
   --chart-oi:#52657f; --chart-oi-cftc:#52657f; --chart-oi-cme:#0ea679; --chart-oi-yf:#e8853a; --chart-oi-seasonal:#b45309; --chart-spread:#7c3aed;
   --chart-spread-premium:#0ea679; --chart-spread-discount:#e53e3e;   /* spread line above / at-or-below 0 */
+  --chart-setup-bull:#16a34a; --chart-setup-bear:#dc2626; --chart-setup-end:#f59e0b;   /* 3/3 band, one pair for both themes: the bot's cards draw it too */
   --chart-trend:#000000;   /* Macro-Shift Trendlinien: schwarz im Light-Mode */
   /* Series lines and bars that carry meaning: each at least 3:1 on its theme's chart ground.
      The Seasonals curves (5Y / 10Y / 15Y / Max) and the COT pane's long/short bars. */
@@ -72,7 +73,7 @@
 }
 [data-theme="dark"] {
   --bg:#0b131d; --surface:#141f2b; --surface2:#1b2734; --surface3:#22303f;
-  --border:#243240; --border2:#30404f;
+  --border:#243240; --border2:#30404f; --input-border:#66788d;
   --text:#f3f6fa; --text2:#aeb9c7; --muted:#8493a6; --neutral:#93a1b3;
   --header-bg:rgba(17,27,38,0.72);
   --accent:#f9b03a; --accent2:#1ec9a0;
@@ -177,7 +178,7 @@ header {
 /* The nav is the header's ONE flexible member: it may shrink and, past that, scroll its
    tabs sideways. That is what guarantees the header can never be wider than the window —
    without it the three children are all rigid and the whole page gets a horizontal
-   scrollbar (measured: below 1355px, and again below 1160px once the compact rules fire).
+   scrollbar (measured: below 1411px, and again below 1194px once the compact rules fire).
    A ninth tab therefore costs scroll inside the nav, never a broken page. */
 .top-nav {
   display:flex; align-items:center; gap:2px; height:36px;
@@ -199,7 +200,7 @@ header {
 /* Header EoD refresh widget — relocated from the sidebar so the refresh control +
    progress bar stay visible on every tab (incl. Macro Shift). Reuses the .wlr-*
    markup and the .is-running/.is-done/.is-error/.indeterminate state styling. */
-.header-refresh { width:150px; }
+.header-refresh { width:156px; position:relative; }
 /* Override the .watchlist-refresh box defaults (same specificity, declared later) so
    the header widget stays compact — bump specificity with the doubled class. */
 .header-refresh.watchlist-refresh { margin:0; padding:0; border-top:none; }
@@ -210,10 +211,13 @@ header {
   font-size:0.6875rem; font-weight:600; letter-spacing:0.03em; line-height:1.15;
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
-.header-refresh .wlr-btn { display:inline-flex; align-items:center; justify-content:center; font-size:0.8125rem; line-height:1; padding:0.14rem 0.4rem; }
+.header-refresh .wlr-btn { display:inline-flex; align-items:center; justify-content:center; flex:none; width:30px; height:30px; padding:0; border-radius:50%; }   /* a circle on the header's centre line, like its neighbours */
 .header-refresh .wlr-btn .line-icon { margin:0; width:15px; height:15px; }
-.header-refresh .wlr-track { margin-top:0.22rem; }
-.header-refresh .wlr-sub { font-size:0.625rem; line-height:1.1; margin-top:0.1rem; min-height:0; }
+/* Bar and count stand under the label only while a run is on; out of the flow, so the button does
+   not move when they appear. */
+.header-refresh .wlr-track { position:absolute; left:37px; right:0; top:15px; height:4px; margin:0; }
+.header-refresh .wlr-sub { position:absolute; left:37px; top:21px; font-size:0.625rem; line-height:1.1; margin:0; min-height:0; white-space:nowrap; }
+.header-refresh.is-running .wlr-label, .header-refresh.is-error .wlr-label { transform:translateY(-9px); }
 .x-link {
   display:inline-flex; align-items:center; justify-content:center;
   width:30px; height:30px; border-radius:50%;
@@ -258,7 +262,7 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 /* FX correlation calculator */
 .fx-corr-block { margin-top:1.4rem; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md); box-shadow:var(--shadow-sm); padding:1.1rem 1.2rem 1.2rem; }
 .fx-corr-head { display:flex; align-items:flex-end; justify-content:space-between; gap:1rem; margin-bottom:0.9rem; flex-wrap:wrap; }
-.fx-corr-title { font-family:var(--font-display); font-size:1.25rem; color:var(--text); line-height:1.1; }
+.fx-corr-title { font-family:var(--font-display); font-size:1rem; font-weight:700; color:var(--text); line-height:1.25; }   /* = .fx-title: one card title */
 .fx-corr-sub { font-size:0.6875rem; color:var(--muted); margin-top:2px; }
 .fx-calc-controls { display:flex; align-items:flex-end; gap:0.8rem; flex-wrap:wrap; margin-bottom:0.4rem; }
 .fx-calc-field { display:flex; flex-direction:column; gap:4px; font-size:0.625rem; font-weight:600; letter-spacing:0.03em; text-transform:uppercase; color:var(--muted); }
@@ -299,8 +303,9 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .screener-controls { display:flex; align-items:center; gap:0.5rem; }
 .screener-search, .screener-cat {
   height:34px; padding:0 0.7rem; font-family:var(--font-body); font-size:0.75rem; color:var(--text);
-  background:var(--surface); border:1px solid var(--border2); border-radius:var(--r-sm); outline:none;
+  background:var(--surface); border:1px solid var(--input-border); border-radius:var(--r-sm); outline:none;
 }
+.screener-search::placeholder { color:var(--muted); opacity:1; }
 .screener-search:focus, .screener-cat:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-ring); }
 /* overflow-x:auto, not hidden: below ~640px the columns no longer fit, and hidden cut COT Hedging and
    Term Structure off with no way to reach them. auto clips to the rounded corners just the same. */
@@ -316,7 +321,33 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .screener-body tbody td { font-size:0.8125rem; padding:0.44rem 1rem; border-bottom:1px solid var(--border); }
 .screener-body th { cursor:pointer; user-select:none; white-space:nowrap; transition:color 0.15s; }
 .screener-body th:hover { color:var(--text); }
-.screener-body th .arrow { color:var(--accent-text); font-size:0.7em; margin-left:3px; }
+.screener-body th .arrow { color:var(--muted); opacity:0.45; font-size:0.7em; margin-left:3px; }
+.screener-body th .arrow.on { color:var(--accent-text); opacity:1; }
+.screener-body th.plain { cursor:default; }
+.screener-body th.plain:hover { color:var(--muted); }
+/* Fixed column widths: a filter changes which rows are listed, never where a column stands. */
+.screener-table { table-layout:fixed; }
+.screener-table .c-star { width:44px; }
+.screener-table .c-setup { width:104px; }
+.screener-table .c-sig { width:128px; }
+.screener-table .c-num { width:104px; }
+.screener-body .screener-table .num { text-align:right; font-variant-numeric:tabular-nums; }
+/* The market's name needs 230px beside the fixed columns. Short of that the two price columns go
+   first (the watchlist and the chart head carry them), then the fixed widths: at 656px, the width
+   the video pipeline shoots this table at, all three signals still stand whole. */
+#screenerBody { container:screener / inline-size; }
+@container screener (max-width:970px) {
+  .screener-table .num, .screener-table .screener-cat-tag { display:none; }
+  .screener-table .c-num { width:0.01px; }
+  .screener-table .c-sig { width:142px; }   /* Term Structure is the last column now: its arrow clear of the edge */
+}
+@container screener (max-width:730px) {
+  .screener-table { table-layout:auto; }
+  .screener-table .c-setup, .screener-table .c-sig { width:auto; }
+  .screener-body .screener-table th .arrow:not(.on) { display:none; }
+  .screener-body .screener-table th, .screener-body .screener-table td { padding-left:0.6rem; padding-right:0.6rem; }
+}
+.screener-row.located td { background:var(--accent-light); }
 .screener-row { cursor:pointer; transition:background 0.14s ease; }
 .screener-row:hover { background:var(--surface2); }
 /* category section header — quiet & editorial: hairline rule, no fill or accent bar */
@@ -353,8 +384,17 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .screener-row.setup-full-bull td:first-child { box-shadow:inset 3px 0 0 var(--up); }
 .screener-row.setup-full-bear td:first-child { box-shadow:inset 3px 0 0 var(--down); }
 .screener-empty { padding:2.4rem; text-align:center; color:var(--muted); font-size:0.8125rem; }
-.screener-legend { margin-top:0.75rem; font-size:0.6875rem; color:var(--muted); padding:0 0.2rem; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.screener-legend .sig { min-width:auto; }
+/* What the columns mean, above the table: under 39 rows it was read after the fact, if at all. */
+.screener-key { display:flex; flex-wrap:wrap; gap:0.35rem 1.6rem; margin:0 0.2rem 0.8rem; font-size:0.75rem; line-height:1.45; color:var(--muted); }
+.screener-key div { flex:1 1 240px; }
+.screener-key dt { font-weight:700; color:var(--text2); }
+.wk-key { display:flex; flex-wrap:wrap; gap:0.3rem 1.3rem; margin:0 0.2rem 0.9rem; font-size:0.75rem; color:var(--muted); }
+.wk-key span { display:inline-flex; align-items:center; gap:0.3rem; }
+.wk-key-band { width:16px; height:11px; border-radius:2px; }
+.wk-key-band.bull { background:var(--chart-setup-bull); opacity:0.35; }   /* the band colours of wkDrawChart */
+.wk-key-band.bear { background:var(--chart-setup-bear); opacity:0.35; }
+.wk-key-end { color:#b45309; }
+[data-theme="dark"] .wk-key-end { color:var(--chart-setup-end); }
 .screener-filters { display:flex; flex-wrap:wrap; gap:0.5rem 1.2rem; margin-bottom:0.9rem; }
 .filter-group { display:flex; align-items:center; gap:6px; }
 .filter-group-label { font-size:0.625rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:var(--muted); margin-right:2px; }
@@ -384,7 +424,7 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .wl-star { background:none; border:none; cursor:pointer; font-size:1rem; line-height:1; color:var(--muted); padding:2px; transition:color 0.14s, transform 0.1s; }
 .wl-star:hover { transform:scale(1.2); color:var(--accent-text); }
 .screener-row:hover .wl-star:not(.on) { color:var(--text2); }
-.wl-star.on { color:var(--star); }
+.wl-star.on { color:var(--accent-text); }   /* the star yellow is 2:1 on white */
 
 /* 3/3 chips: the Futures tab's strip (renderFuturesHeat) and the Weekly Outlook's summary
    (renderWeeklyOutlook). Direction by colour and by arrow. */
@@ -410,11 +450,11 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .screener-view-tab.on { color:var(--accent-text); border-bottom-color:var(--accent); }
 .screener-week { font-size:0.75rem; font-weight:700; color:var(--accent-text); background:var(--accent-light); padding:4px 10px; border-radius:20px; }
 .wk-actions-left { display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; }
-.wk-weeknav { display:inline-flex; gap:0.2rem; background:var(--surface2); border:1px solid var(--border2); border-radius:20px; padding:2px; }
-.wk-week-btn { font-family:var(--font-body); font-size:0.6875rem; font-weight:600; padding:3px 11px; border:none; background:none; color:var(--muted); cursor:pointer; border-radius:18px; transition:all 0.14s; }
+.wk-weeknav { display:inline-flex; gap:3px; background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:3px; }   /* = .ctrl-group / .ctrl-btn */
+.wk-week-btn { font-family:var(--font-body); font-size:0.75rem; font-weight:500; padding:0.28rem 0.7rem; border:none; background:none; color:var(--muted); cursor:pointer; border-radius:6px; transition:all 0.15s; }
 .wk-week-btn:hover { color:var(--text); }
-.wk-week-btn.on { background:var(--accent); color:var(--on-accent); }
-.wk-section-title { font-size:0.8125rem; font-weight:700; color:var(--text); letter-spacing:0.01em; margin:1.2rem 0 0.5rem; }
+.wk-week-btn.on { background:var(--surface); color:var(--accent-text); box-shadow:var(--shadow-sm); }
+.wk-section-title { font-size:0.8125rem; font-weight:700; color:var(--text); letter-spacing:0.01em; margin:1.2rem 0 0.5rem; padding:0 1.15rem; }
 .wk-section-title:first-child { margin-top:0; }
 .wk-count { color:var(--muted); font-weight:600; }
 .wk-seasonal { line-height:1.5; }
@@ -460,7 +500,7 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .wk-dir-badge.bear { color:var(--down-text); background:var(--down-soft); }
 .wk-band-sigs { display:flex; flex-wrap:wrap; gap:0.45rem; margin-top:0.85rem; }
 .wk-sig2 { display:inline-flex; align-items:center; gap:0.36rem; padding:3px 9px; border-radius:6px; border:1px solid var(--border2); }
-.wk-sig2-lbl { font-size:0.625rem; font-weight:700; letter-spacing:0.05em; text-transform:uppercase; color:var(--muted); }
+.wk-sig2-lbl { font-size:0.625rem; font-weight:700; letter-spacing:0.05em; text-transform:uppercase; color:var(--text2); }
 .wk-sig2-mark { font-size:0.75rem; line-height:1; color:var(--muted); }
 .wk-sig2.up { border-color:var(--up-ring); background:var(--up-soft); }
 .wk-sig2.up .wk-sig2-mark { color:var(--up-text); }
@@ -499,8 +539,14 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .fx-chip.bear { background:var(--danger-light); color:var(--down-text); border-color:var(--down-ring); }
 .fx-chip.flat { color:var(--muted); }
 .fx-pairs { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(300px,100%),1fr)); gap:0.5rem; }
-.fx-pair { display:flex; align-items:center; gap:0.55rem; padding:0.5rem 0.7rem; border:1px solid var(--fx-pair-border,var(--border)); border-radius:var(--r-sm); background:var(--fx-pair-bg,var(--surface2)); flex-wrap:wrap; cursor:pointer; transition:border-color 0.14s, box-shadow 0.14s, transform 0.14s; box-shadow:inset 0 0 0 1px var(--sheen); }
+.fx-pair { display:flex; align-items:center; gap:0.55rem; padding:0.5rem 0.7rem; border:1px solid var(--fx-pair-border,var(--border)); border-radius:var(--r-sm); background:var(--fx-pair-bg,var(--surface2)); flex-wrap:wrap; position:relative; cursor:pointer; transition:border-color 0.14s, box-shadow 0.14s, transform 0.14s; box-shadow:inset 0 0 0 1px var(--sheen); }
 .fx-pair:hover { border-color:var(--accent-ring); box-shadow:var(--shadow-sm); }
+/* The pair button's hit area and focus ring are the whole tile; Watchlist sits above it. */
+.fx-pair-open { flex:1 1 auto; display:flex; align-items:center; gap:0.55rem; min-width:0; padding:0; border:none; background:none; font:inherit; text-align:left; cursor:pointer; }
+.fx-pair-open::after { content:""; position:absolute; inset:0; border-radius:inherit; }
+.fx-pair-open:focus-visible { outline:none; }
+.fx-pair-open:focus-visible::after { outline:2px solid var(--accent-text); outline-offset:2px; border-radius:var(--r-sm); }
+.fx-pair-open ~ .fx-pair-add { position:relative; z-index:1; }
 .fx-pair-name { font-weight:700; color:var(--text); font-size:0.8125rem; min-width:78px; }
 .fx-pair-spread { font-size:0.6875rem; color:var(--text); font-weight:700; margin-left:auto; white-space:nowrap; }
 .fx-pair-add { font-family:var(--font-body); font-size:0.625rem; font-weight:600; padding:3px 9px; border-radius:14px; border:1px solid var(--border2); background:var(--surface); color:var(--accent-text); cursor:pointer; transition:all 0.14s; white-space:nowrap; }
@@ -517,7 +563,8 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .fx-pair-empty { font-size:0.75rem; color:var(--muted); padding:0.9rem 0.2rem; grid-column:1/-1; }
 .fx-detail-panel { margin-top:1rem; padding-top:0.95rem; border-top:1px solid var(--border); }
 .fx-detail-panel.fx-rate-panel { margin-top:1.45rem; padding-top:1.15rem; }
-.fx-detail-title { font-size:0.75rem; font-weight:800; letter-spacing:0.06em; text-transform:uppercase; color:var(--text); margin-bottom:0.45rem; }
+.fx-detail-title { font-size:0.8125rem; font-weight:700; color:var(--text); margin-bottom:0.45rem; }
+.fx-rate-title { margin-bottom:0.6rem; }
 .fx-detail-copy { font-size:0.6875rem; color:var(--muted); line-height:1.55; margin-bottom:0.7rem; }
 .fx-filter-line { font-size:0.6875rem; color:var(--muted); line-height:1.6; }
 .fx-filter-line strong { color:var(--text); font-weight:800; }
@@ -614,10 +661,12 @@ aside {
 /* Market filter on top of the list: it stays put while the list scrolls under it (the negative
    margin reaches over the aside's own padding so nothing shows through above it). */
 .aside-filter { position:sticky; top:-1.5rem; z-index:2; margin:-1.5rem -0.75rem 0.9rem; padding:1.5rem 0.75rem 0.6rem; background:var(--surface); }
-.aside-filter-input { width:100%; height:30px; padding:0 0.7rem; font-family:var(--font-body); font-size:0.75rem; color:var(--text); background:var(--surface2); border:1px solid var(--border2); border-radius:var(--r-sm); }
-.aside-filter-input::placeholder { color:var(--muted); }
+.aside-filter-input { width:100%; height:30px; padding:0 0.7rem; font-family:var(--font-body); font-size:0.75rem; color:var(--text); background:var(--surface2); border:1px solid var(--input-border); border-radius:var(--r-sm); }
+.aside-filter-input::placeholder { color:var(--muted); opacity:1; }
 .aside-filter-input:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-ring); }   /* as .screener-search */
 .aside-filter-input:focus-visible { outline-offset:1px; }
+.aside-filter-clear { display:inline-block; margin-top:0.4rem; min-height:24px; padding:0; border:none; background:none; font:inherit; font-weight:600; color:var(--accent-text); cursor:pointer; }
+.aside-filter-clear:hover { text-decoration:underline; }
 .aside-filter-empty { padding:0.4rem 0.75rem; font-size:0.75rem; color:var(--muted); }
 .commodity-item[hidden], .aside-section[hidden], .aside-filter-empty[hidden] { display:none; }
 aside.is-filtering .aside-section { border-top:none; padding-top:0; margin-bottom:0.6rem; }
@@ -671,6 +720,9 @@ aside.is-filtering .aside-section { border-top:none; padding-top:0; margin-botto
 .watchlist-item:hover { box-shadow:var(--shadow-sm); border-color:var(--border2); }
 .watchlist-item.active { border-color:var(--accent-ring); background:var(--accent-light); }
 .watchlist-item.active:hover { box-shadow:none; }
+/* On the accent tint the muted grey and the dark theme's red fall under 4.5:1. */
+.watchlist-item.active .watchlist-meta, .watchlist-item.active .watchlist-remove, .psize-cell.primary .k, .psize-cell.primary .sub { color:var(--text2); }
+[data-theme="dark"] .watchlist-item.active, [data-theme="dark"] .curve-row.active, [data-theme="dark"] .sig-bear, [data-theme="dark"] .wk-dir-badge.bear { --down-text:#ff8d7b; }
 .watchlist-open {
   min-width:0; border:none; background:transparent; text-align:left; padding:0.7rem 0.55rem 0.7rem 0.7rem;
   font-family:var(--font-body); cursor:pointer;
@@ -765,9 +817,10 @@ main { padding:1.5rem 1.8rem; overflow-y:auto; min-width:0; }
 .chart-setup.bear { color:var(--down-text); background:var(--down-soft); border-color:var(--down-ring); }
 .chart-setup:hover { border-color:var(--accent); }
 .cs-dots { display:inline-flex; gap:3px; }
-.cs-dot { width:7px; height:7px; border-radius:50%; border:1.5px solid var(--neutral); box-sizing:border-box; }
-.cs-dot.up { background:var(--up); border-color:var(--up); }
-.cs-dot.down { background:var(--down); border-color:var(--down); }
+/* One mark per signal, by shape as well as colour: up, down, or a dash for neutral. */
+.cs-sig { font-style:normal; font-size:0.625rem; line-height:1; width:9px; text-align:center; color:var(--muted); }
+.cs-sig.up { color:var(--up-text); }
+.cs-sig.down { color:var(--down-text); }
 /* A selected forward-curve row scrolls the chart card into view under the sticky header. */
 .chart-card { scroll-margin-top:calc(var(--header-h) + 12px); }
 .chart-body { padding:1rem 1.2rem 1.2rem; }
@@ -779,12 +832,83 @@ main { padding:1.5rem 1.8rem; overflow-y:auto; min-width:0; }
   cursor:pointer; transition:all 0.15s;
 }
 .ctrl-btn:hover { color:var(--text); }
+.ctrl-btn:disabled { opacity:0.4; cursor:default; }
 .ctrl-btn.active { background:var(--surface); color:var(--accent-text); box-shadow:var(--shadow-sm); }
 .ctrl-label { font-size:0.625rem; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); margin-right:0.2rem; }
 /* Below 1280px the chart controls drop their CHART / INTERVAL / RANGE captions (the segments name
    themselves, and each group keeps its name for assistive tech): one row fewer over the chart. */
-@media (max-width:1279px) { .chart-controls .ctrl-label { display:none; } }
+@media (max-width:1279px) { .chart-controls .ctrl-label:not(.keep) { display:none; } }
+/* The Futures chart fills the window, so a second control row costs it 53px. The row steps down
+   twice, by the width of the card: compact without captions, then the pane boxes fold into the
+   Panes button. "Close" keeps its caption at every width: "Settle | Last trade" alone does not say
+   what the pair switches. */
+#chartBody { container-type:inline-size; }
+@container (max-width:1590px) {
+  .chart-controls { column-gap:0.7rem; }
+  .chart-controls .ctrl-label:not(.keep) { display:none; }
+  .chart-controls .ctrl-btn { padding:0.35rem 0.6rem; }
+  .chart-controls .cot-filter-box { gap:0.4rem; padding:0.35rem 0.5rem; }
+}
+@container (max-width:840px) {
+  .chart-controls { column-gap:0.5rem; }
+  .chart-controls .ctrl-btn { padding:0.35rem 0.42rem; }
+}
 .chart-filter-group { margin-left:auto; display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; }
+/* The panes of both chart tabs (panesMenuHtml): boxes in the row where the card is wide enough for
+   them, otherwise a button with the same boxes in a flyout. The Charts tab always has the button. */
+.panes-menu { position:relative; }
+.panes-btn {
+  display:none; align-items:center; gap:0.4rem; min-height:30px; padding:0 0.65rem; white-space:nowrap;
+  font-family:var(--font-body); font-size:0.75rem; font-weight:500; color:var(--text);
+  background:var(--surface2); border:1px solid var(--border); border-radius:8px; cursor:pointer;
+}
+.panes-btn:hover, .panes-menu.open .panes-btn { border-color:var(--accent); color:var(--accent-text); }
+.panes-count { font-size:0.625rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); }
+.panes-list { display:flex; align-items:center; gap:0.4rem; }
+.bigchart-indicators .panes-btn { display:inline-flex; }
+.bigchart-indicators .panes-list { display:none; }
+@container (max-width:1290px) {
+  .chart-controls .panes-btn { display:inline-flex; }
+  .chart-controls .panes-list { display:none; }
+  .chart-controls .panes-menu.open .panes-list { display:grid; }
+  .chart-controls .panes-list { position:absolute; right:0; }
+}
+.bigchart-indicators .panes-menu.open .panes-list { display:grid; }
+.bigchart-indicators .panes-list { position:absolute; left:0; }
+/* The flyout itself; inline, the boxes keep the frame of .cot-filter-box. */
+.bigchart-indicators .panes-list, .chart-controls .panes-menu.open .panes-list { gap:2px; }
+.panes-menu.open .panes-list { z-index:30; }
+@container (max-width:1290px) {
+  .chart-controls .panes-menu.open .panes-list {
+    top:calc(100% + 6px); min-width:190px; padding:6px;
+    background:var(--surface); border:1px solid var(--border2); border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,0.22);
+  }
+  .chart-controls .panes-menu.open .cot-filter-box { min-height:28px; background:transparent; border:none; border-radius:6px; padding:0 0.5rem; cursor:pointer; }
+  .chart-controls .panes-menu.open .cot-filter-box:hover:not(.disabled) { background:var(--surface2); }
+}
+.bigchart-indicators .panes-menu.open .panes-list {
+  top:calc(100% + 6px); min-width:210px; padding:6px;
+  background:var(--surface); border:1px solid var(--border2); border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,0.22);
+}
+.bigchart-indicators .cot-filter-box { min-height:28px; background:transparent; border:none; border-radius:6px; padding:0 0.5rem; cursor:pointer; }
+.bigchart-indicators .cot-filter-box:hover:not(.disabled) { background:var(--surface2); }
+.panes-hedge { display:flex; align-items:center; justify-content:space-between; gap:0.5rem; }
+.panes-hedge .fx-timeframe-btn { min-height:24px; }
+.chart-legend { display:flex; flex-wrap:wrap; gap:0.2rem 1.1rem; margin-top:0.6rem; font-size:0.625rem; line-height:1.5; color:var(--muted); }
+/* Short windows (a laptop with the browser's own bars): the frame gives way before the chart does.
+   Vertical only, so nothing changes the width the chart is drawn at. */
+@media (max-height:820px) {
+  .layout > main { padding-top:0.9rem; }
+  .setup-strip { margin-bottom:0.6rem; }
+  .chart-card > .chart-head { padding-top:0.6rem; padding-bottom:0.6rem; }
+  .chart-card > .chart-body { padding-top:0.7rem; padding-bottom:0.7rem; }
+  .chart-controls { margin-bottom:0.6rem; }
+  .bigchart-main { padding-top:0.8rem; padding-bottom:0.7rem; }
+  .bigchart-head { margin-bottom:0.6rem; }
+}
+.curve-line { padding:0.5rem 1.4rem 0; }
+.curve-line[hidden] { display:none; }
+.curve-line svg { display:block; max-width:100%; }
 .cot-filter-box {
   display:flex; align-items:center; gap:0.55rem; min-height:34px;
   background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:0.35rem 0.7rem;
@@ -805,7 +929,7 @@ main { padding:1.5rem 1.8rem; overflow-y:auto; min-width:0; }
   margin:0.8rem 0 0.3rem; display:flex; align-items:center; justify-content:space-between; gap:0.6rem 1rem; flex-wrap:wrap;
 }
 .chart-section-label {
-  font-size:0.625rem; font-weight:600; letter-spacing:0.08em; text-transform:uppercase;
+  font-size:0.6875rem; font-weight:500;
   color:var(--muted); display:flex; align-items:center; gap:0.5rem; min-width:0;
 }
 .legend-dot { width:8px; height:8px; border-radius:2px; display:inline-block; }
@@ -827,10 +951,10 @@ main { padding:1.5rem 1.8rem; overflow-y:auto; min-width:0; }
 .chart-measure-dot { stroke:#fff; stroke-width:1; }
 .chart-measure-layer.up .chart-measure-line { stroke:#26a69a; }
 .chart-measure-layer.up .chart-measure-dot { fill:#26a69a; }
-.chart-measure-layer.up .chart-measure-label-bg { fill:#1f9d83; }
+.chart-measure-layer.up .chart-measure-label-bg { fill:#147a65; }
 .chart-measure-layer.down .chart-measure-line { stroke:#ef5350; }
 .chart-measure-layer.down .chart-measure-dot { fill:#ef5350; }
-.chart-measure-layer.down .chart-measure-label-bg { fill:#e2483f; }
+.chart-measure-layer.down .chart-measure-label-bg { fill:#c8352c; }
 .chart-measure-label-bg { opacity:0.96; }
 .chart-measure-t1 { fill:#fff; font-family:var(--font-body); font-size:11px; font-weight:700; font-variant-numeric:tabular-nums; }
 .chart-measure-t2 { fill:rgba(255,255,255,0.92); font-family:var(--font-body); font-size:10px; font-weight:600; font-variant-numeric:tabular-nums; }
@@ -841,6 +965,9 @@ main { padding:1.5rem 1.8rem; overflow-y:auto; min-width:0; }
   font-variant-numeric:tabular-nums; white-space:nowrap; text-align:right; flex:none; margin-left:auto;
 }
 .chart-ohlc-readout .ohlc-k { color:var(--ohlc-strong); font-weight:700; opacity:1; }
+
+/* On the selected row's tint the muted grey fell under 4.5:1. */
+.curve-row.active .contract-sym, .curve-row.active .expiry-sub, .curve-row.active .na { color:var(--text2); }
 
 /* Forward curve table */
 .table-card { background:var(--surface); border:1px solid var(--border); border-radius:12px; overflow:hidden; box-shadow:var(--shadow-sm); margin-bottom:1.2rem; }
@@ -888,14 +1015,13 @@ tbody tr:hover { background:var(--surface2); }
 .spec-value { font-size:0.75rem; color:var(--text); line-height:1.45; }
 .spec-empty { padding:1rem 1.4rem; color:var(--muted); font-size:0.75rem; }
 
-.foot-note { font-size:0.6875rem; color:var(--muted); padding:1.2rem 0.2rem; line-height:1.6; }
+.foot-note { font-size:0.6875rem; color:var(--muted); padding:1.2rem 0.2rem; line-height:1.6; max-width:760px; }
 .foot-note strong { color:var(--text); }
 .page-disclaimer {
   font-size:0.6875rem; color:var(--muted); line-height:1.6;
   padding:1.1rem 1.5rem 1.7rem; border-top:1px solid var(--border); background:var(--surface);
 }
 .page-disclaimer p { max-width:980px; margin:0 auto 0.55rem; text-align:left; }
-.page-disclaimer p:first-child { text-align:center; }
 .page-disclaimer p:last-child { margin-bottom:0; }
 .page-disclaimer strong { color:var(--text); }
 
@@ -915,7 +1041,7 @@ tbody tr:hover { background:var(--surface2); }
 /* Charts tab is a single, fixed-to-viewport screen: no page scroll, no footer. */
 body.bigchart-tab { overflow:hidden; }
 body.bigchart-tab .page-disclaimer { display:none; }
-.bigchart-head { display:flex; align-items:center; gap:1rem; margin-bottom:0.9rem; flex-wrap:wrap; }
+.bigchart-head { display:flex; align-items:center; gap:0.7rem 1rem; margin-bottom:0.9rem; flex-wrap:wrap; }
 .bigchart-sidebar-toggle {
   flex:0 0 auto; width:32px; height:32px; border:1px solid var(--border2);
   background:var(--surface); color:var(--muted); border-radius:7px; cursor:pointer;
@@ -928,20 +1054,14 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .bigchart-cat { font-size:0.625rem; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:var(--muted); }
 .bigchart-name { font-size:1.25rem; font-weight:700; color:var(--text); line-height:1.15; }
 .bigchart-sym { font-size:0.6875rem; color:var(--muted); }
-/* The head is two lines with one job each. .bigchart-toolbar (contract + timeframe) sits right of the
-   title; .bigchart-subbar takes a line of its own for the panes, the indicators and the zoom controls.
-   Both wrap as WHOLE groups, never splitting a group's items across lines. All of it used to share one
-   right-aligned toolbar: four ragged rows at 1440px, and seven boxed checkboxes inside a boxed group. */
-.bigchart-toolbar { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:0.55rem; margin-left:auto; min-width:0; }
-.bigchart-toolbar > * { flex:0 0 auto; margin-left:0; }
-.bigchart-subbar { flex:1 1 100%; display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem 0.8rem; min-width:0; }
+/* The head is two lines with one job each: the market, its price and the export buttons, then the
+   controls of the chart. They wrap as WHOLE groups, never splitting a group's items across lines. */
+.bigchart-head .bigchart-titles { flex:1 1 0; min-width:0; }
+.bigchart-head .chart-name-row { flex-wrap:nowrap; }
+.bigchart-head .bigchart-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:3rem; }
+.bigchart-subbar { flex:1 1 100%; display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem 0.7rem; min-width:0; }
 .bigchart-subbar > * { flex:0 0 auto; margin-left:0; }
-/* The pane toggles are ONE segmented group, drawn like the timeframe bar: the checkboxes inside carry
-   no box of their own. It alone may shrink and wrap its toggles internally on a narrow line. */
-.bigchart-indicators { flex:0 1 auto; background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:3px; gap:3px; }
-.bigchart-indicators .cot-filter-box { min-height:26px; gap:0.4rem; padding:0 0.55rem; background:transparent; border:none; border-radius:6px; cursor:pointer; }
-.bigchart-indicators .cot-filter-box:hover:not(.disabled) { background:var(--surface); }
-.bigchart-indicators .cot-filter-box input { width:13px; height:13px; }
+.bigchart-subbar .ctrl-label { margin:0 0.15rem 0 0.4rem; }
 /* Zoom-anchor + jump-to-latest stay together as one unit, at the right end of their line. */
 .bigchart-viewctrls { display:flex; align-items:center; gap:0.55rem; flex-wrap:nowrap; margin-left:auto; }
 .bigchart-zoomanchor { display:flex; align-items:center; gap:0.4rem; min-height:26px; cursor:pointer; }
@@ -973,19 +1093,18 @@ body.bigchart-tab .page-disclaimer { display:none; }
    ever changes, because a stale number here is invisible on a wide Mac and shows up as a
    horizontal scrollbar on a scaled Windows display (125%/150% put a 1080p screen at
    1536/1280 CSS px — right inside both dead zones this used to have).
-   Step 1 — full layout needs 1355px: compact the refresh widget to icon + bar, tighten
-   spacing. Leaves a minimum of 1160px. */
-@media (max-width:1380px) {
+   Step 1 — full layout needs 1411px: compact the refresh widget to icon + bar, tighten
+   spacing. Leaves a minimum of 1194px. */
+@media (max-width:1410px) {
   header { gap:1.1rem; }
   .header-right { gap:0.7rem; }
   .header-refresh { width:auto; }
   .header-refresh .wlr-label, .header-refresh .wlr-sub { display:none; }
-  .header-refresh .wlr-track { width:46px; margin-top:0.3rem; }
+  .header-refresh .wlr-track { left:0; right:auto; top:34px; width:30px; }
   .top-tab { padding:0 0.78rem; }
 }
-/* Step 2 — the compact layout needs 1160px: drop the two labels whose icons already say
-   the same thing (the logo mark stays a link, the heart stays a heart). Leaves ~970px,
-   below which the nav scrolls and the 900px rules take over anyway. */
+/* Step 2 — the compact layout needs 1194px: drop the two labels whose icons already say
+   the same thing (the logo mark stays a link, the heart stays a heart). Leaves 986px. */
 /* The forward-curve table's own squeeze: trimming the generous 1.4rem cell gutters buys
    back ~140px of intrinsic width, so the table keeps fitting (no sideways scroll) down to
    roughly where the sidebar drops out at 900px. */
@@ -999,6 +1118,11 @@ body.bigchart-tab .page-disclaimer { display:none; }
   .logo-icon { margin-right:0; }
   .support-link { padding:0; width:30px; justify-content:center; }
   .support-link .support-label { display:none; }
+}
+/* Step 3 — down to 901px, where the tabs get a row of their own. Leaves 884px. */
+@media (min-width:901px) and (max-width:1000px) {
+  header { gap:0.8rem; }
+  .top-tab { padding:0 0.42rem; }
 }
 @media (max-width:560px) {
   header { padding:0 1rem; gap:0.8rem; }
@@ -1019,7 +1143,7 @@ body.bigchart-tab .page-disclaimer { display:none; }
   .header-right { order:2; }
   .top-nav { order:3; flex:1 1 100%; }
 }
-.mobile-select { display:none; width:100%; margin-bottom:1rem; background:var(--surface); border:1px solid var(--border2); border-radius:7px; padding:0.6rem 0.9rem; font-family:var(--font-body); font-size:0.875rem; color:var(--text); }
+.mobile-select { display:none; width:100%; margin-bottom:1rem; background:var(--surface); border:1px solid var(--input-border); border-radius:7px; padding:0.6rem 0.9rem; font-family:var(--font-body); font-size:0.875rem; color:var(--text); }
 .seasonals-page { min-height:calc(100vh - var(--header-h)); padding:0; }
 .seasonals-layout { display:grid; grid-template-columns:210px minmax(0,1fr) 250px; min-height:calc(100vh - var(--header-h)); }
 #seasonalsSidebar { border-right:1px solid var(--border); }
@@ -1061,7 +1185,7 @@ body.bigchart-tab .page-disclaimer { display:none; }
 }
 /* Upcoming seasonal windows: the board-wide timeline under the curve chart (seasonals.js). */
 .seasonal-windows-card { margin-top:1.2rem; }
-.seasonal-windows-empty { min-height:120px; }
+.seasonals-body .seasonal-windows-empty { min-height:120px; }
 .seasonal-windows-wrap {
   width:100%; overflow:hidden; background:var(--chart-bg);
   border:1px solid var(--border); border-radius:8px;
@@ -1082,7 +1206,8 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .sw-bar.bull { fill:var(--up); }
 .sw-bar.bear { fill:var(--down); }
 /* Black, not white: on the four bar colours it measures 5.1-9.9:1, white only 2.1-4.1:1. */
-.sw-bar-text { fill:#000; font-size:11px; font-weight:600; pointer-events:none; }
+.sw-bar-text { fill:#000; font-size:11px; font-weight:600; pointer-events:none; paint-order:stroke; stroke:var(--up); stroke-width:3px; stroke-linejoin:round; }
+.sw-bar-text.bear { stroke:var(--down); }   /* a halo in the bar's own colour: the Today line ends at the letters */
 .seasonal-windows-foot {
   display:flex; align-items:center; flex-wrap:wrap; gap:0.4rem; margin-top:0.6rem;
   font-size:0.6875rem; color:var(--muted);
@@ -1092,27 +1217,40 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .sw-key.bull { background:var(--up); }
 .sw-key.bear { background:var(--down); }
 .sw-foot-note { margin-left:auto; }
-.smt-wrap { padding: 1.6rem 2rem 3rem; }   /* full width for the charts, the other pages' gutter */
-.smt-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 12px; }
-.smt-chip { border: 1px solid var(--border2); background: var(--surface); color: var(--neutral); border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.smt-wrap { padding: 1.1rem 2rem 3rem; }
+.smt-wrap .screener-head { margin-bottom: 0.6rem; }   /* full width for the charts, the other pages' gutter */
+.smt-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.smt-chip { border: 1px solid var(--border2); background: var(--surface); color: var(--neutral); border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+/* Short windows: the three charts have to share what is left, so the head gives up height first.
+   The description stands beside the title and the presets close up onto one row at 1280px. */
+@media (max-height:800px) {
+  .smt-wrap { padding-top:0.7rem; }
+  .smt-wrap .screener-head > div { display:flex; align-items:center; gap:1rem; }
+  .smt-wrap .screener-title { flex:none; }
+  .smt-wrap .screener-sub { margin-top:0; }
+  .smt-presets { gap:6px; }
+  .smt-chip { padding:4px 9px; }
+}
 .smt-chip:hover { border-color: var(--accent); color: var(--accent-text); }
 .smt-chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.smt-controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.smt-controls { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-bottom: 10px; }
+.smt-controls > .smt-controls-row:first-child { flex: 1 1 auto; }
 .smt-controls-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .smt-controls-spacer { margin-left: auto; }
 .smt-toggle { display: inline-flex; align-items: center; border: 1px solid var(--border2); background: var(--surface); color: var(--neutral); border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
 .smt-toggle.active { background: var(--accent-light); border-color: var(--accent); color: var(--accent-text); }
 .smt-btn { border: 1px solid var(--border2); background: var(--surface); color: var(--neutral); border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
-.smt-btn:hover { border-color: var(--accent); color: var(--accent-text); }
+.smt-btn:disabled { opacity: 0.45; cursor: default; }
+.smt-btn:not(:disabled):hover { border-color: var(--accent); color: var(--accent-text); }
 .smt-actions { align-self: flex-end; }
 .smt-actions .chart-action-btn { height: 34px; }   /* level with the market selects beside them */
-.smt-charts { display: flex; flex-direction: column; gap: 18px; }
+.smt-charts { display: flex; flex-direction: column; gap: 10px; }   /* SMT_SLOT_GAP in smt.js */
 .smt-charts.smt-drawing .smt-svg { cursor: crosshair; }
 .smt-trend { stroke: var(--chart-trend); stroke-width: 1.6; }
 .smt-trend-hot { stroke: #dc2626; stroke-width: 2.6; }
 .smt-trend-preview { opacity: 0.7; stroke-dasharray: 4,3; }
-.smt-chart-slot { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); box-shadow: var(--shadow-sm); }
-.smt-chart-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 8px; }
+.smt-chart-slot { border: 1px solid var(--border); border-radius: 12px; padding: 8px 14px; background: var(--surface); box-shadow: var(--shadow-sm); }   /* with the title: SMT_SLOT_CHROME in smt.js */
+.smt-chart-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; line-height: 18px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
 .smt-chart-meta { font-size: 11px; font-weight: 600; color: var(--muted); margin-left: 6px; }
 .smt-svg { width: auto; max-width: 100%; height: auto; display: block; shape-rendering: geometricPrecision; text-rendering: optimizeLegibility; }
 .smt-svg line, .smt-svg rect { vector-effect: non-scaling-stroke; shape-rendering: crispEdges; }
@@ -1268,34 +1406,39 @@ html.booting #bootSplash {
 .objtree-clear:hover { color:var(--down-text); }
 .objtree-empty { padding:12px 10px; color:var(--muted); }
 .objtree-row {
-  display:flex; align-items:center; gap:8px; padding:6px 10px; cursor:pointer;
+  display:flex; align-items:center; gap:2px; padding-right:6px;
   color:var(--muted); border-bottom:1px solid var(--border);
+}
+/* The row is two buttons side by side: pick the drawing, delete it. */
+.objtree-pick {
+  flex:1 1 auto; min-width:0; display:flex; align-items:center; gap:8px; padding:6px 4px 6px 10px; min-height:30px;
+  border:none; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer;
 }
 .objtree-row:hover { background:var(--accent-light); color:var(--text); }
 .objtree-row.selected { background:var(--accent-light); color:var(--accent-text); }
 .objtree-row.selected .objtree-label { color:var(--text); }
 .objtree-label { flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.objtree-del { flex:0 0 auto; border:none; background:transparent; color:var(--muted); cursor:pointer; font-size:16px; line-height:1; padding:0 2px; border-radius:4px; opacity:0; }
-.objtree-row:hover .objtree-del { opacity:1; }
+.objtree-del { flex:0 0 auto; border:none; background:transparent; color:var(--muted); cursor:pointer; font-size:16px; line-height:1; width:24px; height:24px; padding:0; border-radius:4px; opacity:0; }
+.objtree-row:hover .objtree-del, .objtree-row:focus-within .objtree-del { opacity:1; }
 .objtree-del:hover { color:var(--down-text); }
 
 @media (max-width:900px) { .bigchart-drawbar, .bigchart-objtree { display:none; } }
 
 /* ── Charts-tab drawing edit menu (right-click a drawing → color / thickness / style / delete) ── */
 .draw-ctx {
-  position:fixed; z-index:1000; width:228px; padding:8px;
+  position:fixed; z-index:1300; width:228px; padding:8px;   /* above .app-notice: its Undo stood over Delete */
   background:var(--surface); border:1px solid var(--border2); border-radius:8px;
   box-shadow:0 10px 28px rgba(0,0,0,0.22); font-size:12px; color:var(--text);
 }
 .draw-ctx-title { font-weight:600; padding:2px 4px 6px; border-bottom:1px solid var(--border); margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .draw-ctx-section { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.04em; margin:7px 4px 4px; }
 .draw-ctx-row { display:flex; align-items:center; flex-wrap:wrap; gap:5px; padding:0 4px; }
-/* sorted palette: 6 columns = light→dark shades, each row a hue family; all shown (no scroll) */
-.draw-ctx-colors { display:grid; grid-template-columns:repeat(6, 1fr); gap:4px; padding:0 4px; }
-.draw-ctx-swatch { width:100%; height:16px; border-radius:4px; border:2px solid transparent; cursor:pointer; padding:0; box-sizing:border-box; }
-.draw-ctx-swatch:hover { border-color:var(--text2); }
-.draw-ctx-swatch.active { border-color:var(--text); }
-.draw-ctx-customrow { display:flex; align-items:center; gap:6px; padding:6px 4px 0; }
+/* Ten named colours in two rows (DRAW_COLORS, draw.js), big enough to hit; anything else is Custom. */
+.draw-ctx-colors { display:grid; grid-template-columns:repeat(5, 1fr); gap:5px; padding:0 4px; }
+.draw-ctx-swatch { width:100%; height:26px; border-radius:5px; border:1px solid var(--input-border); cursor:pointer; padding:0; box-sizing:border-box; }
+.draw-ctx-swatch:hover { border-color:var(--text); }
+.draw-ctx-swatch.active { border-color:var(--text); box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
+.draw-ctx-customrow { display:flex; align-items:center; gap:6px; padding:8px 4px 0; cursor:pointer; }
 .draw-ctx-customlbl { color:var(--muted); font-size:11px; }
 .draw-ctx-custom { width:18px; height:18px; border-radius:50%; overflow:hidden; border:1px solid var(--border2); cursor:pointer; display:inline-flex; }
 .draw-ctx-custom input { width:200%; height:200%; margin:-50%; cursor:pointer; border:none; padding:0; background:none; }
@@ -1316,14 +1459,14 @@ html.booting #bootSplash {
 .draw-ctx-fibedit-lbl { flex:0 0 38px; color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.03em; }
 .draw-ctx-fibpct { color:var(--muted); }
 .draw-ctx-fibadd { display:flex; gap:5px; padding:6px 4px 2px; }
-.draw-ctx-fibinput, .draw-ctx-textinput { flex:1 1 auto; min-width:0; border:1px solid var(--border2); background:var(--surface); color:var(--text); border-radius:5px; padding:3px 6px; font-size:11px; }
+.draw-ctx-fibinput, .draw-ctx-textinput { flex:1 1 auto; min-width:0; border:1px solid var(--input-border); background:var(--surface); color:var(--text); border-radius:5px; padding:3px 6px; font-size:11px; }
 .draw-ctx-sep { height:1px; background:var(--border); margin:8px 0 6px; }
 .draw-ctx-del { width:100%; border:1px solid transparent; background:transparent; color:var(--down-text); border-radius:5px; padding:5px 8px; cursor:pointer; font-size:11px; text-align:left; }
 .draw-ctx-del:hover { background:rgba(229,62,62,0.10); }
 
 /* ── Charts-tab symbols & emoji flyout ── */
 .draw-symflyout {
-  position:fixed; z-index:1000; width:212px; padding:8px;
+  position:fixed; z-index:1300; width:212px; padding:8px;
   background:var(--surface); border:1px solid var(--border2); border-radius:8px;
   box-shadow:0 10px 28px rgba(0,0,0,0.22); color:var(--text);
 }
@@ -1336,7 +1479,7 @@ html.booting #bootSplash {
 .draw-sym-emoji:hover { border-color:var(--accent); background:var(--accent-light); }
 /* grouped-tool flyout (Lines / Fibonacci / Freehand) */
 .draw-groupflyout { width:184px; }
-.draw-group-opt { display:flex; align-items:center; gap:9px; width:100%; border:1px solid var(--border2); background:transparent; color:var(--text); border-radius:6px; padding:6px 9px; margin-bottom:5px; cursor:pointer; font-size:12px; }
+.draw-group-opt { display:flex; align-items:center; gap:9px; width:100%; border:1px solid var(--border2); background:transparent; color:var(--text); border-radius:6px; padding:6px 9px; margin-bottom:5px; cursor:pointer; font-size:12px; text-align:left; }
 .draw-group-opt:last-child { margin-bottom:0; }
 .draw-group-opt:hover { border-color:var(--accent); color:var(--accent-text); }
 .draw-group-opt.active { border-color:var(--accent-ring); color:var(--accent-text); background:var(--accent-light); }
@@ -1351,17 +1494,18 @@ html.booting #bootSplash {
 
 /* ── Technical indicators (Charts tab): add-button, chips, add-menu + settings popover ── */
 .bigchart-ta { display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; }
-.ta-add-btn { display:inline-flex; align-items:center; font-size:0.6875rem; font-weight:600; color:var(--text); background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:5px 10px; cursor:pointer; white-space:nowrap; }
+.ta-add-btn { display:inline-flex; align-items:center; gap:6px; font-size:0.6875rem; font-weight:600; color:var(--text); background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:5px 10px; cursor:pointer; white-space:nowrap; }
 .ta-add-btn:hover { border-color:var(--accent); color:var(--accent-text); }
-.ta-chip { display:inline-flex; align-items:center; gap:5px; font-size:0.6875rem; font-weight:600; color:var(--text); background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:3px 5px 3px 8px; cursor:pointer; white-space:nowrap; }
+.ta-chip { display:inline-flex; align-items:center; gap:5px; font-size:0.6875rem; font-weight:600; color:var(--text); background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:0 2px 0 8px; white-space:nowrap; }
 .ta-chip:hover { border-color:var(--accent); }
 .ta-chip.ta-hidden { opacity:0.45; }
 .ta-chip-dot { width:9px; height:9px; border-radius:50%; flex:0 0 auto; }
 .ta-chip-label { line-height:1; }
-.ta-chip-x { border:none; background:transparent; color:var(--muted); font-size:0.8125rem; line-height:1; padding:0 2px; cursor:pointer; border-radius:4px; }
+.ta-chip-main { display:inline-flex; align-items:center; gap:5px; min-height:24px; border:none; background:transparent; color:inherit; font:inherit; padding:0 2px 0 0; cursor:pointer; }
+.ta-chip-x { border:none; background:transparent; color:var(--muted); font-size:0.8125rem; line-height:1; width:24px; height:24px; padding:0; cursor:pointer; border-radius:4px; }
 .ta-chip-x:hover { color:var(--down-text); background:var(--down-soft); }
 
-.ta-flyout { position:fixed; z-index:1000; background:var(--surface); border:1px solid var(--border2); border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,0.22); color:var(--text); padding:6px; }
+.ta-flyout { position:fixed; z-index:1300; background:var(--surface); border:1px solid var(--border2); border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,0.22); color:var(--text); padding:6px; }
 .ta-menu { width:170px; }
 .ta-menu-group { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.04em; margin:6px 6px 3px; }
 .ta-menu-group:first-child { margin-top:2px; }
@@ -1371,8 +1515,8 @@ html.booting #bootSplash {
 .ta-pop-head { color:var(--text); font-size:12px; font-weight:700; margin:2px 2px 7px; }
 .ta-pop-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; font-size:12px; color:var(--text2); }
 .ta-pop-row span { flex:0 0 auto; }
-.ta-pop-row input[type=number], .ta-pop-row select { width:96px; background:var(--surface2); border:1px solid var(--border2); border-radius:6px; color:var(--text); padding:4px 6px; font-size:12px; }
-.ta-pop-row input[type=color] { width:40px; height:26px; padding:0; border:1px solid var(--border2); border-radius:6px; background:var(--surface2); cursor:pointer; }
+.ta-pop-row input[type=number], .ta-pop-row select { width:96px; background:var(--surface2); border:1px solid var(--input-border); border-radius:6px; color:var(--text); padding:4px 6px; font-size:12px; }
+.ta-pop-row input[type=color] { width:40px; height:26px; padding:0; border:1px solid var(--input-border); border-radius:6px; background:var(--surface2); cursor:pointer; }
 .ta-pop-del { width:100%; margin-top:4px; border:1px solid var(--border2); background:transparent; color:var(--down-text); border-radius:6px; padding:6px 8px; cursor:pointer; font-size:12px; font-weight:600; }
 .ta-pop-del:hover { border-color:var(--down); background:var(--down-soft); }
 
@@ -1387,9 +1531,7 @@ html.booting #bootSplash {
 .set-card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .set-themetabs, .set-presetbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .set-themetabs-label { font-size: 12px; color: var(--muted); margin-right: 2px; }
-.set-seg { padding: 6px 16px; border: 1px solid var(--border2); background: var(--surface2); color: var(--text2); border-radius: var(--r-sm); cursor: pointer; font-size: 13px; }
-.set-seg.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent-border); font-weight: 600; }
-.set-presetsel { padding: 6px 10px; border: 1px solid var(--border2); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font-size: 13px; min-width: 160px; }
+.set-presetsel { padding: 6px 10px; border: 1px solid var(--input-border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font-size: 13px; min-width: 160px; }
 .set-btn { padding: 6px 12px; border: 1px solid var(--border2); background: var(--surface2); color: var(--text); border-radius: var(--r-sm); cursor: pointer; font-size: 13px; }
 .set-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .set-btn-danger:not(:disabled) { color: var(--down-text); border-color: var(--danger); }
@@ -1480,6 +1622,11 @@ html.booting #bootSplash {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
 }
 .set-hint { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+.set-hint .line-icon { width: 13px; height: 13px; margin: 0 5px 0 0; vertical-align: -2px; }
+.set-keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 14px; font-size: 13px; align-items: baseline; }
+.set-keys dt, .set-keys dd { margin: 0; color: var(--text2); }
+.set-keys .off { opacity: 0.5; }
+.set-keys kbd { font-family: var(--font-body); font-size: 12px; font-weight: 600; color: var(--text); background: var(--surface2); border: 1px solid var(--border2); border-radius: 5px; padding: 1px 7px; }
 .set-card > .set-hint:last-child { margin-bottom: 0; }
 .set-about-v { font-size: 16px; color: var(--text2); margin-bottom: 12px; }
 .set-about-v strong { font-size: 20px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; margin-left: 4px; }
@@ -1502,10 +1649,10 @@ html.booting #bootSplash {
 .set-colrow { display: flex; flex-wrap: wrap; gap: 10px 16px; }
 .set-color { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); }
 .set-color input[type="color"] { width: 26px; height: 26px; padding: 0; border: 1px solid var(--border2); border-radius: 6px; background: none; cursor: pointer; }
-.set-color input[type="color"]:disabled { cursor: not-allowed; opacity: 0.55; }
+.set-color input[type="color"]:disabled { cursor: not-allowed; opacity: 1; }   /* the true colour; the lock in the hint says why it cannot be changed */
 .set-styles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin-top: 6px; }
 .set-style { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text2); }
-.set-style select { padding: 5px 8px; border: 1px solid var(--border2); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font-size: 13px; }
+.set-style select { padding: 5px 8px; border: 1px solid var(--input-border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font-size: 13px; }
 .set-style select:disabled { opacity: 0.55; cursor: not-allowed; }
 .set-preview { position: sticky; top: 12px; }
 .set-preview-h { font-size: 11px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }

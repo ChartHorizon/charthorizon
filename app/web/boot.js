@@ -118,6 +118,8 @@ window.addEventListener('resize', () => {
     // The Charts (bigchart) tab handles its own resize live via requestAnimationFrame
     // (see bigchart.js) — it must rescale full-resolution during the drag, not on a
     // debounce after it stops.
+    // The Futures chart is drawn to the window's size: resized while hidden, it redraws on return.
+    if (document.getElementById('overviewPage')?.hidden) _overviewThemeDirty = true;
     if (!document.getElementById('seasonalsPage')?.hidden) {
       renderSeasonalsPage();
       return;

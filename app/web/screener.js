@@ -7,6 +7,7 @@ function resetScreenerData() { screenerData = null; _wkThreeThreeLog = null; }
 let screenerSort = { col: 'category', dir: 1 };
 // Grouped (the default) sorts inside each category, like the sidebar; ungrouped sorts all
 // markets as one list, so "strongest setup first" means across the board.
+// Grouped also lifts the day's 3/3 markets above the categories: they are what the page is opened for.
 let screenerGrouped = true;
 const screenerFilters = { setup: new Set(), seasonal: new Set(), cot_hedge: new Set(), structure: new Set() };
 let screenerView = 'daily';   // 'daily' (live screener) | 'weekly' (3/3 + 2/3 outlook)
@@ -42,7 +43,7 @@ function loadScreenerState() {
   if (!st) return;
   if (st.view === 'weekly' || st.view === 'daily') screenerView = st.view;
   if (st.grouped === false) screenerGrouped = false;
-  if (st.sort && st.sort.col && ['category', 'display_name', 'score', 'seasonal', 'cot_hedge', 'structure'].includes(st.sort.col)) screenerSort = { col: st.sort.col, dir: st.sort.dir === -1 ? -1 : 1 };
+  if (!screenerGrouped && st.sort && st.sort.col && ['category', 'display_name', 'score', 'seasonal', 'cot_hedge', 'structure', 'change'].includes(st.sort.col)) screenerSort = { col: st.sort.col, dir: st.sort.dir === -1 ? -1 : 1 };
   if (st.filters) {
     for (const sig of ['setup', 'seasonal', 'cot_hedge', 'structure']) {
       screenerFilters[sig].clear();
@@ -173,23 +174,27 @@ function setupBadge(r) {
 function sortScreener(col) {
   if (screenerSort.col === col) screenerSort.dir *= -1;
   else screenerSort = { col, dir: (col === 'display_name' || col === 'category') ? 1 : -1 };
+  // A sorted column sorts the whole board. Inside the categories it put three "–" rows on top of
+  // a list sorted by Setup.
+  screenerGrouped = false;
   saveScreenerState();
   renderScreener();
 }
 
 function toggleScreenerGrouping() {
   screenerGrouped = !screenerGrouped;
+  screenerSort = { col: 'category', dir: 1 };
   saveScreenerState();
   renderScreener();
 }
 
 function filteredScreenerRows() {
   if (!screenerData) return [];
-  const q = (document.getElementById('screenerSearch')?.value || '').trim().toLowerCase();
+  const words = _filterQueryWords(document.getElementById('screenerSearch')?.value);   // names and tickers, as in the market lists
   const catF = document.getElementById('screenerCat')?.value || '';
   return screenerData.filter(r => {
     if (catF && r.category !== catF) return false;
-    if (q && !(r.display_name || '').toLowerCase().includes(q)) return false;
+    if (words.length && !_filterHit(_sidebarFilterWords(r.display_name || '', r.key, r.category || ''), words)) return false;
     const setup = Math.abs(setupScore(r));
     if (screenerFilters.setup.has('full') && setup !== 3) return false;
     if (screenerFilters.setup.has('near') && setup < 2) return false;
@@ -278,6 +283,9 @@ function renderScreener() {
       : `+ Add all to watchlist${addable ? ` (${addable})` : ''}`;
   }
 
+  const resetBtn = document.getElementById('screenerResetBtn');
+  if (resetBtn) resetBtn.disabled = !(Object.values(screenerFilters).some(s => s.size)
+    || document.getElementById('screenerSearch')?.value.trim() || document.getElementById('screenerCat')?.value);
   const groupBtn = document.getElementById('screenerGroupBtn');
   if (groupBtn) groupBtn.setAttribute('aria-pressed', screenerGrouped ? 'true' : 'false');
 
@@ -295,7 +303,18 @@ function renderScreener() {
       const va = txt(a.display_name), vb = txt(b.display_name);
       return va < vb ? -dir : va > vb ? dir : 0;
     }
-    if (col === 'score') return (setupScore(a) - setupScore(b)) * dir;
+    if (col === 'score') {
+      // Strength first, direction second: by the signed score every bearish setup sat at the very
+      // bottom, below the markets without one.
+      const sa = setupScore(a), sb = setupScore(b);
+      const strength = s => (Math.abs(s) >= 2 ? Math.abs(s) : 0);
+      return ((strength(sa) - strength(sb)) * dir) || (strength(sa) ? sb - sa : 0);
+    }
+    if (col === 'change') {
+      const pa = marketQuote(a.key)?.pct, pb = marketQuote(b.key)?.pct;
+      if (!Number.isFinite(pa) || !Number.isFinite(pb)) return Number.isFinite(pb) - Number.isFinite(pa);   // no quote: last
+      return (pa - pb) * dir;
+    }
     if (col === 'seasonal' || col === 'cot_hedge' || col === 'structure') {
       return (sigRank(a[col]) - sigRank(b[col])) * dir;
     }
@@ -307,17 +326,20 @@ function renderScreener() {
   // The natural order, used as the tie-break of a flat sort so equal rows keep the sidebar's order.
   const natural = new Map(cats.flatMap(c => groups[c]).map((r, i) => [r, i]));
 
-  const arrow = c => col === c ? `<span class="arrow">${dir > 0 ? '▲' : '▼'}</span>` : '';
+  // Every sortable header carries its arrow: faint at rest, so the column says it sorts before the
+  // pointer is on it, and full when it is the one sorting.
+  const arrow = c => `<span class="arrow${col === c ? ' on' : ''}" aria-hidden="true">${col === c && dir > 0 ? '▲' : '▼'}</span>`;
   const th = (c, label) => `<th tabindex="0" data-focus-key="sort-${c}" aria-sort="${col === c ? (dir > 0 ? 'ascending' : 'descending') : 'none'}" onclick="sortScreener('${c}')">${label}${arrow(c)}</th>`;
   const starCell = r => {
     const inWatch = watchlist.includes(r.key);
     return `<td class="screener-star"><button type="button" class="wl-star${inWatch ? ' on' : ''}" data-focus-key="star-${r.key}" aria-pressed="${inWatch}" aria-label="Watchlist: ${esc(r.display_name || r.key)}" onclick="screenerToggleWatch('${r.key}', event)" title="${inWatch ? 'Remove from watchlist' : 'Add to watchlist'}">${inWatch ? '★' : '☆'}</button></td>`;
   };
 
+  const fullSet = new Set(screenerGrouped ? rows.filter(r => Math.abs(setupScore(r)) === 3) : []);
   const rowHtml = r => {
-      const s = setupScore(r);
+      const s = setupScore(r), q = marketQuote(r.key);
       const full = Math.abs(s) === 3 ? (s > 0 ? ' setup-full-bull' : ' setup-full-bear') : '';
-      const catTag = screenerGrouped ? '' : `<span class="screener-cat-tag">${esc(r.category || '')}</span>`;
+      const catTag = screenerGrouped && !fullSet.has(r) ? '' : `<span class="screener-cat-tag">${esc(r.category || '')}</span>`;
       return `<tr class="screener-row${full}" tabindex="0" data-focus-key="row-${r.key}" onclick="openScreenerMarket('${r.key}')">
         ${starCell(r)}
         <td><span class="screener-name">${esc(r.display_name || r.key)}</span>${catTag}</td>
@@ -325,32 +347,75 @@ function renderScreener() {
         <td>${sigBadge(r.seasonal)}</td>
         <td>${sigBadge(r.cot_hedge)}</td>
         <td class="sig-structure">${sigBadge(r.structure)}</td>
+        <td class="num">${q ? `<span title="${esc(q.contract)}, settled">${fmtNum(q.close, q.decimals)}</span>` : '<span class="na">–</span>'}</td>
+        <td class="num">${q ? fmtPctSpan(q.pct) : '<span class="na">–</span>'}</td>
       </tr>`;
   };
   const bodyHtml = screenerGrouped
-    ? cats.map(cat => `<tr class="screener-cat-head"><td colspan="6">${catIcon(cat)}${esc(cat)}</td></tr>`
-        + groups[cat].slice().sort(withinSort).map(rowHtml).join('')).join('')
+    ? (fullSet.size ? `<tr class="screener-cat-head screener-full-head"><td colspan="8">All three signals agree today (${fullSet.size})</td></tr>`
+        + [...natural.keys()].filter(r => fullSet.has(r)).map(rowHtml).join('') : '')
+      + cats.map(cat => [cat, groups[cat].filter(r => !fullSet.has(r))]).filter(([, list]) => list.length)
+        .map(([cat, list]) => `<tr class="screener-cat-head"><td colspan="8">${catIcon(cat)}${esc(cat)}</td></tr>`
+          + list.map(rowHtml).join('')).join('')
     : [...natural.keys()].sort((a, b) => withinSort(a, b) || natural.get(a) - natural.get(b)).map(rowHtml).join('');
 
   const restoreFocus = keepFocusIn(body);   // sorting or starring from the keyboard re-renders the table
-  body.innerHTML = `<table>
+  body.innerHTML = `<table class="screener-table">
+    <colgroup><col class="c-star"><col class="c-name"><col class="c-setup"><col class="c-sig"><col class="c-sig"><col class="c-sig"><col class="c-num"><col class="c-num"></colgroup>
     <thead><tr>
-      <th></th>
+      <th class="plain"></th>
       ${th('display_name', 'Market')}
       ${th('score', 'Setup')}
       ${th('seasonal', 'Seasonals')}
       ${th('cot_hedge', 'COT Hedging')}
       ${th('structure', 'Term Structure')}
+      <th class="num plain" title="The front month's settled close">Settle</th>
+      ${th('change', 'Change').replace('<th ', '<th class="num" ')}
     </tr></thead>
     <tbody>${bodyHtml}</tbody>
   </table>`;
   restoreFocus();
+  loadScreenerQuotes();
+}
+
+// The Settle and Change columns read the category files, which the board loads in the background
+// after a start: fetch what is still missing and draw the table once more. One pass per data
+// generation, so a category that cannot be loaded does not ask again on every render.
+let _screenerQuotesFor = null;
+function loadScreenerQuotes() {
+  const missing = [...new Set((screenerData || []).map(r => (INDEX[r.key] || {}).slug))].filter(s => s && !catCache[s]);
+  if (!missing.length || _screenerQuotesFor === _dataReloadNonce) return;
+  _screenerQuotesFor = _dataReloadNonce;
+  Promise.all(missing.map(loadCategory)).then(() => {
+    if (activePage() === 'screener' && screenerView === 'daily') renderScreener();
+  });
 }
 
 function openScreenerMarket(key) {
   if (!INDEX[key]) return;
   switchPage('overview');
   switchCommodity(key);
+}
+
+// The market's own row in the Daily table: where the setup badge of the chart heads leads. A filter
+// that hides the row is reset — the click asked for this market.
+async function openScreenerRow(key) {
+  if (!INDEX[key] || !(await ensureScreenerData())) return;
+  screenerView = 'daily';
+  loadScreenerState();
+  screenerView = 'daily';
+  if (!filteredScreenerRows().some(r => r.key === key)) clearScreenerFilters();
+  saveScreenerState();
+  switchPage('screener');
+  await ensureScreenerData();
+  requestAnimationFrame(() => {
+    const row = document.querySelector(`#screenerBody [data-focus-key="row-${CSS.escape(key)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: 'center', behavior: 'instant' });
+    row.focus({ preventScroll: true });
+    row.classList.add('located');
+    setTimeout(() => row.classList.remove('located'), 2400);
+  });
 }
 
 // ── Weekly Outlook: all 3/3 + all 2/3 setups, each annotated with its next seasonal
@@ -398,8 +463,8 @@ function fmtDay(iso) {
   if (isNaN(t)) return iso || '–';
   const sameYear = t.getFullYear() === new Date().getFullYear();
   return t.toLocaleDateString('en-US', sameYear
-    ? { month: 'short', day: '2-digit' }
-    : { month: 'short', day: '2-digit', year: 'numeric' });
+    ? { month: 'short', day: 'numeric' }
+    : { month: 'short', day: 'numeric', year: 'numeric' });
 }
 function fmtDaysAway(n) { return n == null ? '' : n <= 0 ? 'now' : `in ${n}d`; }
 
@@ -562,7 +627,7 @@ function wkStatLine(r, setup) {
   }
   return (r.seasonal_event && r.seasonal_event.date)
     ? seasonalNote(r, setup)
-    : `<span class="wk-muted">3/3 active · details follow on the next bot run</span>`;
+    : `<span class="wk-muted">3/3 active · details follow with the next data refresh</span>`;
 }
 
 // The lazy inline 3/3 chart container for one block (3/3 section only).
@@ -633,8 +698,8 @@ function renderWeeklyOutlook() {
   });
   const wkEl = document.getElementById('screenerWeekLabel');
   if (wkEl) {
-    const f = d => d.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
-    wkEl.innerHTML = lineIcon('calendar') + esc(`Week ${isoWeekNumber(wk.calStart)} · ${f(wk.calStart)} – ${wk.calEnd.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}`);
+    const f = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    wkEl.innerHTML = lineIcon('calendar') + esc(`Week ${isoWeekNumber(wk.calStart)} · ${f(wk.calStart)} – ${wk.calEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`);
   }
   const countEl = document.getElementById('screenerWeeklyCount');
   if (countEl) countEl.textContent = `${full.length} at 3/3 · ${onsets.length} turning 3/3 ${weekWord}`;
@@ -653,6 +718,12 @@ function renderWeeklyOutlook() {
     summaryEl.innerHTML = chips.join('');
     summaryEl.hidden = !chips.length;
   }
+
+  const keyEl = document.getElementById('screenerWeeklyKey');
+  if (keyEl) keyEl.innerHTML = `<span><i class="wk-key-band bull"></i><i class="wk-key-band bear"></i>Shaded: the days all three signals agreed</span>`
+    + `<span><b class="wk-bull">▲</b> <b class="wk-bear">▼</b> The day the setup started</span>`
+    + `<span><b class="wk-key-end">⊗</b> The day it ended</span>`
+    + `<span>Listed below them: 2/3 markets whose seasonal turns ${weekWord} and makes them 3/3</span>`;
 
   body.innerHTML =
     wkCategorySection('', full, 'No 3/3 setup right now.', true)
@@ -876,8 +947,18 @@ function wkDrawChart(el) {
 
   // Geometry — Futures price-pane proportions, dynamic to the container width.
   const W = Math.max(320, Math.round(el.clientWidth || (el.parentElement && el.parentElement.clientWidth) || 720));
-  const padL = 52, padR = 56, padT = 10;
-  const priceH = Math.round(W * 0.38);
+  const padL = 12, padR = 56, padT = 10;
+  // The price pane gives way until the whole block (its head and every pane) fits the window: at a
+  // fixed 38% of the width a block was taller than a laptop screen, and the COT and spread panes,
+  // which are the evidence for the setup named in the head, sat below the fold.
+  const blockEl = el.closest && el.closest('.wk-block');
+  const headH = blockEl ? el.getBoundingClientRect().top - blockEl.getBoundingClientRect().top + 34 : 150;
+  const headerH = (document.querySelector('header') || { offsetHeight: 58 }).offsetHeight;
+  // Short of room the panes shrink first (to 70% of their height), then the price pane (to 170).
+  const gap = 22, avail = window.innerHeight - headerH - 24 - headH - padT - 4 * gap - 22;
+  const paneK = Math.max(0.7, Math.min(1, (avail - 230) / (62 + 68 + 84 + 64)));
+  const volumeH = Math.round(62 * paneK), oiH = Math.round(68 * paneK), cotH = Math.round(84 * paneK), spreadH = Math.round(64 * paneK);
+  const priceH = Math.round(Math.max(170, Math.min(W * 0.38, avail - volumeH - oiH - cotH - spreadH)));
   const innerW = W - padL - padR;
   const edgePad = Math.max(24, Math.min(56, Math.round(innerW * 0.05)));
   const plotW = Math.max(120, innerW - edgePad * 2);
@@ -915,13 +996,7 @@ function wkDrawChart(el) {
   // Pulsing hollow dot on the provisional (live) last bar — same marker as the Futures tab.
   let liveDot = '';
   const liveBar = bars[n - 1];
-  if (liveBar && liveBar.__live && Number.isFinite(liveBar.close) && liveSeen) {
-    const lx = barXs[n - 1].toFixed(1), ly = pY(liveBar.close).toFixed(1);
-    liveDot =
-      `<circle class="chart-live-dot" cx="${lx}" cy="${ly}" r="3" fill="none" stroke="${CHART_THEME.bull}" stroke-width="1.5">` +
-      `<animate attributeName="r" values="3;6;3" dur="1.6s" repeatCount="indefinite"/>` +
-      `<animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/></circle>`;
-  }
+  if (isFormingBar(liveBar) && Number.isFinite(liveBar.close) && liveSeen) liveDot = liveDotSvg(barXs[n - 1], pY(liveBar.close));
 
   // Round-level price grid (Futures look: 1/2/2.5/5/10 multiples, ~3–7 lines).
   const rawStep = pSpan / 5, mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
@@ -934,7 +1009,7 @@ function wkDrawChart(el) {
     const y = pY(v).toFixed(1);
     grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${CHART_THEME.axis}" stroke-width="1" stroke-dasharray="2,4" opacity="0.78"/>`;
     // Right-aligned (no clipping); drop the label when it collides with the price tag.
-    if (!(Number.isFinite(curY) && Math.abs(+y - curY) < 9))
+    if (!(Number.isFinite(curY) && Math.abs(+y - curY) < 13))
       grid += `<text x="${W - 4}" y="${(+y + 3).toFixed(1)}" font-size="10" text-anchor="end" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${v.toFixed(dec)}</text>`;
   }
 
@@ -945,7 +1020,7 @@ function wkDrawChart(el) {
     const ps = ms(p.start), pe = p.end ? ms(p.end) : t1;
     if (pe < t0 || ps > t1) return;
     const i1 = nearestIdx(ps), i2 = p.end ? nearestIdx(pe) : n - 1;
-    const x1 = barXs[i1], x2 = barXs[i2], col = p.direction === 'bullish' ? '#16a34a' : '#dc2626';
+    const x1 = barXs[i1], x2 = barXs[i2], col = p.direction === 'bullish' ? CHART_THEME.setupBull : CHART_THEME.setupBear;
     if (x2 > x1) bands += `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${priceH}" fill="${col}" opacity="0.18"/>`;
     const b = bars[i1], mx = x1;
     // Entry/drop markers only when their day is actually in view: ps/pe outside the
@@ -957,7 +1032,7 @@ function wkDrawChart(el) {
     if (p.end && pe <= t1) {
       const eb = bars[i2], ex = x2;
       if (eb) { const ey = p.direction === 'bullish' ? pY(eb.high) - 13 : pY(eb.low) + 13;
-        marks += `<g fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round">`
+        marks += `<g fill="none" stroke="${CHART_THEME.setupEnd}" stroke-width="2" stroke-linecap="round">`
           + `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="6.5" stroke="#fff" stroke-width="3.4"/>`
           + `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="6.5"/>`
           + `<line x1="${(ex - 3).toFixed(1)}" y1="${(ey - 3).toFixed(1)}" x2="${(ex + 3).toFixed(1)}" y2="${(ey + 3).toFixed(1)}"/>`
@@ -983,14 +1058,15 @@ function wkDrawChart(el) {
       // high→low line would be drawn straight through it.
       if (yH < bodyTop) candles += `<line x1="${x.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${x.toFixed(1)}" y2="${bodyTop.toFixed(1)}" stroke="${wick}" stroke-width="${wickW}"/>`;
       if (bodyBot < yL) candles += `<line x1="${x.toFixed(1)}" y1="${bodyBot.toFixed(1)}" x2="${x.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${wick}" stroke-width="${wickW}"/>`;
-      candles += `<rect x="${(x - candleW / 2).toFixed(1)}" y="${bodyTop.toFixed(1)}" width="${candleW.toFixed(1)}" height="${Math.max(1, bodyBot - bodyTop).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}"/>`;
+      // No body to colour: one line in the text colour, as on Futures (chart.js).
+      if (bodyBot - bodyTop < 1) candles += `<line x1="${(x - candleW / 2).toFixed(1)}" y1="${bodyTop.toFixed(1)}" x2="${(x + candleW / 2).toFixed(1)}" y2="${bodyTop.toFixed(1)}" stroke="${CHART_THEME.text}" stroke-width="1"/>`;
+      else candles += `<rect x="${(x - candleW / 2).toFixed(1)}" y="${bodyTop.toFixed(1)}" width="${candleW.toFixed(1)}" height="${(bodyBot - bodyTop).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}"/>`;
     }
   }
 
   // ── Lower panes (volume / OI / COT / calendar spread) — like the Futures tab
   // (chart.js loadChart), only static and always continuous. Uses the same global
   // normalize* helpers + CHART_THEME so both charts stay visually identical.
-  const volumeH = 62, oiH = 68, cotH = 84, spreadH = 64, gap = 22;
   const firstDate = new Date(bars[0].date), lastDate = new Date(bars[n - 1].date);
   const inVisibleRange = d => { const dt = new Date(d.date); return dt >= firstDate && dt <= lastDate; };
   const xForDate = date => barXs[nearestIdx(new Date(date).getTime())];
@@ -1029,11 +1105,11 @@ function wkDrawChart(el) {
       rows.forEach(r => {
         const x = barXs[r.barIndex], y = volY(r.volume), h = Math.max(1, volBase - y);
         const pb = bars[r.barIndex] || {}, up = (pb.close ?? 0) >= (pb.open ?? 0);
-        vbars += `<rect x="${(x - vBarW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${vBarW.toFixed(1)}" height="${h.toFixed(1)}" fill="${up ? CHART_THEME.volumeBull : CHART_THEME.volumeBear}" opacity="0.48" rx="1"/>`;
+        vbars += `<rect x="${(x - vBarW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${vBarW.toFixed(1)}" height="${h.toFixed(1)}" fill="${up ? CHART_THEME.volumeBull : CHART_THEME.volumeBear}" opacity="0.75" rx="1"/>`;
       });
       volumeSvg = `<line x1="${padL}" y1="${volumeTop}" x2="${W - padR}" y2="${volumeTop}" stroke="${CHART_THEME.grid}"/>`
         + `<line x1="${padL}" y1="${volBase}" x2="${W - padR}" y2="${volBase}" stroke="${CHART_THEME.grid}"/>${vbars}`
-        + `<text x="${W - padR + 5}" y="${(volumeTop + 8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(volMax / 1000).toFixed(0)}K</text>`;
+        + `<text x="${W - padR + 5}" y="${(volumeTop + 8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(volMax, volMax)}</text>`;
     } else {
       volumeSvg = `<text x="${padL}" y="${volumeTop + volumeH / 2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No volume data in this range</text>`;
     }
@@ -1062,8 +1138,8 @@ function wkDrawChart(el) {
       oiSvg = `<line x1="${padL}" y1="${oiTop}" x2="${W - padR}" y2="${oiTop}" stroke="${CHART_THEME.grid}"/>`
         + `<line x1="${padL}" y1="${oiTop + oiH}" x2="${W - padR}" y2="${oiTop + oiH}" stroke="${CHART_THEME.grid}"/>`
         + (pts.length > 1 ? `<path d="${oiPath}" fill="none" stroke="${CHART_THEME.oi}" stroke-width="1.5" opacity="0.8"/>` : '') + oiDots
-        + `<text x="${W - padR + 5}" y="${(oiTop + 5).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(oiMax / 1000).toFixed(0)}K</text>`
-        + `<text x="${W - padR + 5}" y="${(oiTop + oiH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(oiMin / 1000).toFixed(0)}K</text>`;
+        + `<text x="${W - padR + 5}" y="${(oiTop + 5).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(oiMax, oiMax)}</text>`
+        + `<text x="${W - padR + 5}" y="${(oiTop + oiH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(oiMin, oiMax)}</text>`;
     } else {
       oiSvg = `<text x="${padL}" y="${oiTop + oiH / 2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No Open Interest data in this range</text>`;
     }
@@ -1099,6 +1175,7 @@ function wkDrawChart(el) {
       const cotLo = hedge.min - cotPad, cotHi = hedge.max + cotPad, cotSpan = (cotHi - cotLo) || 1;
       const cotY = v => cotTop + (1 - (v - cotLo) / cotSpan) * cotH;
       const cotMid = cotY(hedge.threshold);
+      const cotRef = Math.max(Math.abs(hedge.min), Math.abs(hedge.max));   // one unit for the three labels
       // Same rule as the Futures pane (chart.js), through the same helper: every bar on its
       // report's collection date on the shared time axis — see cotBarLayout() in core.js.
       const cotLayout = cotBarLayout(hedgeRows.map(d => xForDate(d.date)), plotW);
@@ -1108,15 +1185,15 @@ function wkDrawChart(el) {
         const net = cotValue(d);
         if (net === null || net === undefined) return;
         const x = cotLayout.xs[i], y = cotY(net), h = Math.abs(y - cotMid);
-        cbars += `<rect x="${(x - barW / 2).toFixed(1)}" y="${Math.min(y, cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${net >= hedge.threshold ? CHART_THEME.cotLong : CHART_THEME.cotShort}" opacity="0.7" rx="1"/>`;
+        cbars += `<rect x="${(x - barW / 2).toFixed(1)}" y="${Math.min(y, cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${net >= hedge.threshold ? CHART_THEME.cotLong : CHART_THEME.cotShort}" opacity="0.85" rx="1"/>`;
       });
       // The level is drawn across the window only — that edge is what says where the program
       // starts on a chart whose price window reaches further back.
       const midX = Math.max(padL, cotLayout.xs[0] - barW);
       cotSvg = `<line x1="${midX.toFixed(1)}" y1="${cotMid.toFixed(1)}" x2="${W - padR}" y2="${cotMid.toFixed(1)}" stroke="${CHART_THEME.bull}" stroke-dasharray="4,3"/>${cbars}`
-        + `<text x="${W - padR + 5}" y="${(cotTop + 8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(hedge.max / 1000).toFixed(0)}K</text>`
-        + `<text x="${W - padR + 5}" y="${(cotMid + 3).toFixed(1)}" font-size="10" fill="${CHART_THEME.bull}" font-family="Geist, system-ui, sans-serif">${(hedge.threshold / 1000).toFixed(0)}K</text>`
-        + `<text x="${W - padR + 5}" y="${(cotTop + cotH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${(hedge.min / 1000).toFixed(0)}K</text>`;
+        + `<text x="${W - padR + 5}" y="${(cotTop + 8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(hedge.max, cotRef)}</text>`
+        + `<text x="${W - padR + 5}" y="${(cotMid + 3).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(hedge.threshold, cotRef)}</text>`
+        + `<text x="${W - padR + 5}" y="${(cotTop + cotH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(hedge.min, cotRef)}</text>`;
     } else {
       cotSvg = `<text x="${padL}" y="${cotTop + cotH / 2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No CFTC COT data in this range</text>`;
     }
@@ -1140,13 +1217,13 @@ function wkDrawChart(el) {
   }
 
   // Pane headings on the left (no toggle control in the Outlook, hence the labels).
-  const paneLabel = (top, txt) => `<text x="${padL}" y="${(top - 6).toFixed(1)}" font-size="9" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" letter-spacing="0.05em" opacity="0.72">${txt}</text>`;
+  const paneLabel = (top, txt) => `<text x="${padL}" y="${(top - 6).toFixed(1)}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${txt}</text>`;
   // The COT heading names the cohort the series is actually about (`cot_label` — not every
   // tracked book is the commercial one) and the program window, so the empty left of that
   // pane reads as the window's edge rather than as missing data.
-  const cotHead = cotShown ? `COT HEDGING · ${cotLabel.toUpperCase()} · 6M WINDOW` : `COT · ${cotLabel.toUpperCase()}`;
-  const paneHeads = paneLabel(volumeTop, 'VOLUME') + paneLabel(oiTop, 'OPEN INTEREST') + paneLabel(cotTop, cotHead)
-    + (spreadShown ? paneLabel(spreadTop, 'CALENDAR SPREAD') : '');
+  const cotHead = cotShown ? `COT Hedging · ${cotLabel} · 6-month window` : `COT · ${cotLabel}`;
+  const paneHeads = paneLabel(volumeTop, 'Volume') + paneLabel(oiTop, 'Open Interest') + paneLabel(cotTop, cotHead)
+    + (spreadShown ? paneLabel(spreadTop, 'Calendar spread') : '');
 
   // Bottom date axis below the last pane.
   const panesH = (volumeH + gap) + (oiH + gap) + (cotH + gap) + (spreadShown ? spreadH + gap : 0);
@@ -1158,7 +1235,9 @@ function wkDrawChart(el) {
   }
   const chartBg = `<rect x="0" y="0" width="${W}" height="${totalH}" fill="${CHART_THEME.bg}" rx="7"/>`;
 
-  const svg = `<svg class="wk-chart-svg" viewBox="0 0 ${W} ${totalH}" width="${W}" height="${totalH}" preserveAspectRatio="xMinYMin meet">`
+  const summary = `${meta.display_name} daily candles, last ${last.toFixed(dec)}`
+    + (lead && lead.start ? `, ${lead.direction} setup since ${fmtBoardDate(lead.start)}${lead.end ? `, ended ${fmtBoardDate(lead.end)}` : ''}` : '');
+  const svg = `<svg class="wk-chart-svg" viewBox="0 0 ${W} ${totalH}" width="${W}" height="${totalH}" preserveAspectRatio="xMinYMin meet" role="img" aria-label="${esc(summary)}">`
     + `${chartBg}${bands}${grid}${candles}${marks}${priceLine}${liveDot}${volumeSvg}${oiSvg}${cotSvg}${spreadSvg}${paneHeads}${xLabels}</svg>`;
 
   // The 3/3-since + seasonal-runway readout now lives in the block's header stat line

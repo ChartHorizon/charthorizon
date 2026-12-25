@@ -68,7 +68,7 @@ import json
 import tempfile
 import re
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 
 PORT = 8000
 HTML_FILE = "index.html"
@@ -843,6 +843,14 @@ def _contract_history_is_current(payload, cutoff, now_ts):
 def get_contract_history(symbol, period="5y",
                          priority=yahoo_gateway.PRIORITY_INTERACTIVE):
     """Fetch and cache the history of a single futures contract."""
+    return _serve_history(symbol, period, priority,
+                          lambda: _history_rows(symbol, period, priority=priority))
+
+
+def _serve_history(symbol, period, priority, fetch_rows,
+                   contract_type="single_expiry_month"):
+    """The cached file for `symbol`/`period` when it answers this settle, else `fetch_rows()`
+    — kept for the next caller. Shared by the contract histories and the last trades."""
     cache_path = _contract_history_cache_path(symbol, period)
     now = _eastern_now()
     cutoff = _latest_settled_eod_date(now)
@@ -863,9 +871,9 @@ def get_contract_history(symbol, period="5y",
         return cached
 
     # Network fetch deliberately outside the lock (slow) — only the FS ops are serialized.
-    history = _history_rows(symbol, period, priority=priority)
+    history = fetch_rows()
     payload = contract_history_cache.build_payload(
-        symbol, period, history, cutoff, now.timestamp())
+        symbol, period, history, cutoff, now.timestamp(), contract_type=contract_type)
     # NEVER cache an empty result: that happens mostly during a refresh (Yahoo
     # throttled by a refresh). Caching the empty answer would leave the
     # contract blank until the next refresh ("No chart history"). This way the next call
@@ -886,6 +894,49 @@ def get_contract_history(symbol, period="5y",
         # Best-effort: on FS trouble we still serve the history.
         contract_history_cache.write_payload(cache_path, payload)
     return payload
+
+
+# Yahoo serves hourly bars for the last 730 days only, and refuses a request that starts on the
+# very edge of that window outright instead of cutting it.
+LAST_TRADE_LOOKBACK_DAYS = 728
+# The CME session ends at 17:00 New York; from then on a bar belongs to the next session.
+LAST_TRADE_SESSION_END_HOUR = 17
+
+
+def _last_trade_rows(symbol, priority=yahoo_gateway.PRIORITY_INTERACTIVE):
+    """[{date, close}]: the last traded price of each settled session of one contract.
+
+    Yahoo's daily bar closes on the official settlement, its hourly bars on trades, so a
+    session's last hourly bar holds its last trade. Only for a single contract: the hourly
+    series of an `=F` symbol often follows another month than its daily one (measured
+    2026-12-25: silver, copper and platinum agree on no day at all)."""
+    import yfinance as yf
+
+    session = yahoo_gateway.gateway().session()
+    ticker = yf.Ticker(symbol, session=session) if session is not None else yf.Ticker(symbol)
+    since = (_eastern_now().date() - timedelta(days=LAST_TRADE_LOOKBACK_DAYS)).isoformat()
+    hist = yahoo_gateway.gateway().call(
+        lambda: ticker.history(start=since, interval="1h"),
+        priority=priority, default=None)
+    if hist is None or hist.empty:
+        return []
+    last = {}
+    for ts, close in zip(hist.index.tz_convert("America/New_York"), hist["Close"]):
+        if close != close:      # NaN
+            continue
+        day = ts.date()
+        if ts.hour >= LAST_TRADE_SESSION_END_HOUR:
+            day += timedelta(days=1)
+        last[day.isoformat()] = float(close)        # bars ascend, so the last one stands
+    return _drop_unsettled_tail(
+        [{"date": day, "close": yahoo_gateway.round_price(last[day])} for day in sorted(last)])
+
+
+def get_last_trades(symbol, priority=yahoo_gateway.PRIORITY_INTERACTIVE):
+    """Fetch and cache the last trades of a single futures contract (one request per settle)."""
+    return _serve_history(symbol, "last_trade", priority,
+                          lambda: _last_trade_rows(symbol, priority=priority),
+                          contract_type="last_trade")
 
 
 def _live_quote_row(symbol, session=None):
@@ -1142,6 +1193,21 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 payload = get_contract_history(
                     symbol, period, priority=self._priority(qs))
+            except Exception as e:
+                self._send_json(500, {"error": str(e), "symbol": symbol})
+                return
+            self._send_json(200, payload)
+            return
+
+        if parsed.path == "/api/last-trade":
+            qs = urllib.parse.parse_qs(parsed.query)
+            symbol = (qs.get("symbol") or [""])[0].strip()
+            # `=F` is refused, not answered: see _last_trade_rows.
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{2,32}", symbol):
+                self._send_json(400, {"error": "Invalid symbol"})
+                return
+            try:
+                payload = get_last_trades(symbol, priority=self._priority(qs))
             except Exception as e:
                 self._send_json(500, {"error": str(e), "symbol": symbol})
                 return
