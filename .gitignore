@@ -24,13 +24,6 @@ logs/
 # gehoert nicht in die Git-Historie (siehe Hinweis unten zur DB-Sicherung).
 app/ff_data/
 
-# Content-Bot: Secrets (Telegram-Token) + generierte Karten — nie versionieren.
-content_bot/config.json
-content_bot/out/
-
-# Content-Bot: lokales Schedule-Flag (per CONTENT_BOT_AKTIVIEREN gesetzt)
-content_bot/.schedule_enabled
-
 # Verworfener Public-Page-Prototyp (TradingView-Widget-Idee, empirisch gedroppt)
 prototype/
 

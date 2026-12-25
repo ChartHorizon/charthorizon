@@ -8,9 +8,9 @@
 //
 // Three rules hold this file together:
 //
-//   1. NEVER in card mode. The content bot shoots its PNGs through this very page, and its
-//      headless Chromium starts with an empty profile on every run — a dialog here would
-//      land on every card it ever exports. boot.js only calls in on the normal-dashboard
+//   1. NEVER in card mode. Cards are exported through this very page, by a headless
+//      browser that starts with an empty profile on every run — a dialog here would land on
+//      every card. boot.js only calls in on the normal-dashboard
 //      branch; the guard below is the second lock on the same door.
 //   2. The state lives on the SERVER (ff_data/risk_notice_ack.json, via /api/risk-notice).
 //      localStorage would ask again after every cache clear and in every browser, which is
@@ -86,7 +86,7 @@ function _riskNoticeAfterReveal(timeoutMs = 300000) {
 // Called from boot.js on the normal-dashboard branch. Fire-and-forget: every failure path
 // simply shows nothing, and the question comes back on the next start.
 async function ensureRiskNotice() {
-  if (_isCardMode()) return;                       // rule 1 — the bot's page is never asked
+  if (_isCardMode()) return;                       // rule 1 — a card export is never asked
   let state = null;
   try {
     const res = await fetch('/api/risk-notice', { cache: 'no-store' });

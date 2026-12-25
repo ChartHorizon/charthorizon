@@ -1,5 +1,5 @@
 # ── test_settled_eod.py ── What "the latest settled EoD" means, and that nothing serves less.
-# The 2026-09-11 Hedgers' Ledger shipped cards whose last candle was Thursday's. They were
+# On 2026-09-11 a set of cards went out whose last candle was Thursday's. They were
 # exported at 17:27 ET, three minutes before this app counts a daily bar as settled, and the
 # single-contract cache behind them never recorded which settle it was built for — so a
 # history fetched before 17:30 went on being served after it, until the next refresh wiped
@@ -195,7 +195,7 @@ class ContractHistoryPrecisionTest(unittest.TestCase):
     """The single-contract endpoint is what every card draws, and it rounded every price to 4
     decimals — the rounding the generator dropped long ago (`series_utils._round_price`). The yen
     trades near 0.0065, so each 6J bar came out open = high = low = close = 0.0065, and the
-    re-shot 2026-09-11 Ledger's yen card drew a staircase."""
+    yen card exported on 2026-09-11 drew a staircase."""
 
     def _rows(self, bars):
         import sys

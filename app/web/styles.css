@@ -54,7 +54,7 @@
   --chart-volume:#8b98aa; --chart-volume-bull:#0ea679; --chart-volume-bear:#e53e3e;
   --chart-oi:#52657f; --chart-oi-cftc:#52657f; --chart-oi-cme:#0ea679; --chart-oi-yf:#e8853a; --chart-oi-seasonal:#b45309; --chart-spread:#7c3aed;
   --chart-spread-premium:#0ea679; --chart-spread-discount:#e53e3e;   /* spread line above / at-or-below 0 */
-  --chart-setup-bull:#16a34a; --chart-setup-bear:#dc2626; --chart-setup-end:#f59e0b;   /* 3/3 band, one pair for both themes: the bot's cards draw it too */
+  --chart-setup-bull:#16a34a; --chart-setup-bear:#dc2626; --chart-setup-end:#f59e0b;   /* 3/3 band, one pair for both themes: exported cards draw it too */
   --chart-trend:#000000;   /* Macro-Shift Trendlinien: schwarz im Light-Mode */
   /* Series lines and bars that carry meaning: each at least 3:1 on its theme's chart ground.
      The Seasonals curves (5Y / 10Y / 15Y / Max) and the COT pane's long/short bars. */
@@ -91,8 +91,8 @@
   --chart-oi:#7e8ea3; --chart-oi-cftc:#7e8ea3; --chart-oi-cme:#1ec9a0; --chart-oi-yf:#e8853a; --chart-oi-seasonal:#f0a33c; --chart-spread:#a78bfa;
   --chart-spread-premium:#26a69a; --chart-spread-discount:#ef5350;
   --chart-trend:#ffffff;   /* Macro-Shift Trendlinien: weiss im Dark-Mode */
-  /* Dark keeps the COT pair the bot's cards are drawn in (card mode is always dark). */
-  --chart-season-5y:#4f86f7; --chart-season-10y:#9333ea; --chart-season-15y:#0ea679; --chart-season-max:#e8853a;
+  /* Dark keeps the COT pair exported cards are drawn in (card mode is always dark). */
+  --chart-season-5y:#4f86f7; --chart-season-10y:#a855f7; --chart-season-15y:#0ea679; --chart-season-max:#e8853a;
   --chart-cot-long:#0ea679; --chart-cot-short:#e53e3e;
   --tooltip-bg:#e8edf3; --tooltip-text:#0e1822;
   --crosshair:#94a3b8; --crosshair-soft:#64748b; --crosshair-label-bg:#e8edf3;
@@ -126,7 +126,7 @@ textarea:focus-visible, [tabindex]:focus-visible, [role="button"]:focus-visible 
      ~0.15s; on focus only the button's own colours ease, and the ring is there at once. */
   transition-property:color, background-color, border-color, box-shadow, opacity, transform;
 }
-body.card-mode :focus-visible { outline:none; }   /* never in content-bot PNG exports */
+body.card-mode :focus-visible { outline:none; }   /* never in card PNG exports */
 /* Rows and headers that open or sort something take focus (tabindex="0"; core.js gives them Enter
    and Space). Not every engine paints an outline on a table row, so a row's ring is drawn on its
    cells; a header's sits inside it, where the screener card's overflow cannot clip it. */
@@ -239,7 +239,7 @@ header {
 }
 .support-link svg { width:14px; height:14px; flex:none; color:var(--heart); }
 .support-link:hover { color:var(--text); background:var(--surface); border-color:var(--muted); }
-body.card-mode .support-link { display:none; }   /* never in the content-bot exports */
+body.card-mode .support-link { display:none; }   /* never in card exports */
 .theme-toggle {
   display:inline-flex; align-items:center; justify-content:center;
   width:30px; height:30px; border-radius:50%;
@@ -333,8 +333,8 @@ body.card-mode .support-link { display:none; }   /* never in the content-bot exp
 .screener-table .c-num { width:104px; }
 .screener-body .screener-table .num { text-align:right; font-variant-numeric:tabular-nums; }
 /* The market's name needs 230px beside the fixed columns. Short of that the two price columns go
-   first (the watchlist and the chart head carry them), then the fixed widths: at 656px, the width
-   the video pipeline shoots this table at, all three signals still stand whole. */
+   first (the watchlist and the chart head carry them), then the fixed widths: at 656px
+   all three signals still stand whole. */
 #screenerBody { container:screener / inline-size; }
 @container screener (max-width:970px) {
   .screener-table .num, .screener-table .screener-cat-tag { display:none; }
@@ -1176,6 +1176,14 @@ body.bigchart-tab .page-disclaimer { display:none; }
 }
 .seasonals-chart-wrap svg { display:block; width:auto; max-width:100%; }
 .seasonals-chart-wrap line, .seasonals-chart-wrap path { vector-effect:non-scaling-stroke; }
+/* The season running now (or next) and how far the average year's high lies beyond it. */
+.seasonal-path {
+  display:flex; flex-wrap:wrap; gap:0.2rem 1rem; margin-bottom:0.8rem;
+  font-size:0.8125rem; color:var(--text); font-variant-numeric:tabular-nums;
+}
+.seasonal-path-season { font-weight:600; }
+.seasonal-path-season.bull { color:var(--up-text); }
+.seasonal-path-season.bear { color:var(--down-text); }
 .seasonals-empty {
   min-height:360px; display:flex; align-items:center; justify-content:center;
   color:var(--muted); font-size:0.8125rem;
@@ -1257,7 +1265,7 @@ body.bigchart-tab .page-disclaimer { display:none; }
 .smt-empty { color: var(--muted); font-size: 13px; padding: 24px 8px; text-align: center; }
 /* SMT charts always stack vertically (per user); each renders at native width */
 
-/* ── Card-mode: branded FX heatmap card (content bot only, ?card=fx) ──
+/* ── Card-mode: branded FX heatmap card (?card=fx) ──
    Wraps the real heatmap fragments in an export frame and hides the rest of the
    dashboard so the headless DOM screenshot comes out clean. */
 #fxCardExport { display: none; }
@@ -1279,7 +1287,7 @@ body.fx-card-mode .fx-chip, body.fx-card-mode .fx-pair { cursor: default; }
 .fxcard-sub { color: #647084; font-size: 0.66rem; margin: 0.55rem 0 0.75rem; line-height: 1.35; }
 .fxcard-pairboard { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0.7rem; }
 .fxcard-disclaimer { margin-top: 0.9rem; padding-top: 0.55rem; border-top: 1px solid #e5e9f0; color: #8896a8; font-size: 0.6rem; line-height: 1.3; }
-/* Dark-mode FX heatmap card (card-mode runs dark -> the bot PNG is dark).
+/* Dark-mode FX heatmap card (card-mode runs dark -> the exported PNG is dark).
    The heatmap fragments themselves are token-based and go dark automatically. */
 [data-theme="dark"] body.fx-card-mode { background: #0e1822; }
 [data-theme="dark"] body.fx-card-mode #fxCardExport { background: #0e1822; }
@@ -1292,7 +1300,7 @@ body.fx-card-mode .fx-chip, body.fx-card-mode .fx-pair { cursor: default; }
 /* ── Cold-start boot splash ───────────────────────────────────────────────────
    Covers the app until boot.js confirms every Weekly-Outlook 3/3 result has a live
    price, then fades. Shown ONLY while html.booting is set (in <head>, before first
-   paint -> no FOUC; never set in card-mode -> content-bot PNGs are unaffected). */
+   paint -> no FOUC; never set in card-mode -> card PNGs are unaffected). */
 #bootSplash { display: none; }
 html.booting { overflow: hidden; }                       /* no scroll behind the splash */
 html.booting #bootSplash {

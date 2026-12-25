@@ -98,7 +98,7 @@ const CHART_THEME = {
   season10y:'#9333ea',
   season15y:'#0b8a63',
   seasonMax:'#c75a12',
-  cotLong:'#0b8a63',      // COT bars: net long / above the hedging midpoint (dark: the bot cards' #0ea679)
+  cotLong:'#0b8a63',      // COT bars: net long / above the hedging midpoint (dark: the exported cards' #0ea679)
   cotShort:'#d63a3a'
 };
 const _CHART_THEME_VARS = {
@@ -259,18 +259,15 @@ const CHART_COLOR_TOKENS = [
 const CHART_PRESETS_KEY = 'ch_chart_presets.v1';
 const CHART_TZ_KEY = 'ch_timezone.v1';
 
-// Content-bot card mode: presets and styles are NOT applied, so the bot's PNG exports
+// Card mode: presets and styles are NOT applied, so the exported PNGs
 // stay stable no matter what the user has picked on screen.
 function _isCardMode() {
   try { return !!new URLSearchParams(location.search).get('card'); } catch (e) { return false; }
 }
 
-// Blog cards (`&paper=1`, set only by content/livermore/blog): the chart in the website's
-// newsprint instead of the app's palette. chart-horizon.com is set as a paper (press ink on a
-// cool sheet, one green and one vermilion for bull/bear), and a card in the dashboard's
-// blue/salmon under an orange wordmark read there as an app screenshot pasted onto the page.
-// Card mode only: the in-app export never sees it, and the Telegram/video cards do not pass
-// the flag. The values are the website's DESIGN.md tokens.
+// Paper cards (`?card=…&paper=1`): the chart on newsprint instead of in the app's palette (press
+// ink on a cool sheet, one green and one vermilion for bull/bear), for a card that is printed or
+// set into a light page. Card mode only: the in-app export never sees it.
 const PAPER_CARD_COLORS = {
   '--chart-bg': '#fbfbf9', '--chart-grid': '#ddd9d0', '--chart-grid-soft': '#ebe8e1',
   '--chart-axis': '#c9c3b6', '--chart-text': '#17150f',
@@ -853,7 +850,7 @@ function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's
 // 1–8 jump to the eight top tabs (in nav order), t toggles theme, / focuses a market search,
 // ? opens the list in Settings → Keyboard, where these single keys can be switched off.
 // Cmd/Ctrl+Z runs the Undo of a notice on screen. Suppressed while typing in a field (Esc blurs
-// it) and in the content-bot card-mode export.
+// it) and in the card-mode export.
 const SINGLE_KEYS_KEY = 'charthorizon.singleKeys.v1';
 function singleKeysOn() {
   try { return localStorage.getItem(SINGLE_KEYS_KEY) !== 'off'; } catch (e) { return true; }
@@ -969,7 +966,7 @@ let _watchlistWasEmpty = null;   // renderWatchlist: the column's last shape ('e
 // A filled watchlist can fold to the same 52px rail an empty one uses, so a narrow window gives
 // its chart the width: below WATCHLIST_AUTO_FOLD_PX it folds on its own, and the fold button
 // overrides that either way. A choice that matches the window's own default is stored as no
-// choice, so the width decides again. Never in card mode: the bot's cards are drawn at the
+// choice, so the width decides again. Never in card mode: exported cards are drawn at the
 // Futures column's width (see renderWatchlist).
 const WATCHLIST_FOLD_KEY = 'charthorizon.watchlistFold.v1';   // 'folded' | 'open' | absent = by width
 const WATCHLIST_AUTO_FOLD_PX = 1200;
@@ -1004,7 +1001,7 @@ window.addEventListener('resize', () => {
 
 function renderWatchlist() {
   watchlist = watchlist.filter(key => isFxPairKey(key) ? fxPairLegsValid(key) : INDEX[key]);
-  // Never collapsed in card-mode: the bot's cards are drawn at the width of the Futures column, and
+  // Never collapsed in card-mode: exported cards are drawn at the width of the Futures column, and
   // the collapsed column widened the chart from 880 to 1055, changing every card's proportions.
   const empty = !watchlist.length && !document.body.classList.contains('card-mode')
     && !new URLSearchParams(location.search).has('card');

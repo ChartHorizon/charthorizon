@@ -5,7 +5,7 @@ A small, durable end-of-day archive that sits *behind* the JSON files the
 dashboard reads. The generator writes every refresh into SQLite and can read
 back the latest stored date per series, so future runs only need to fetch the
 missing days (incremental updates). The JSON files are still generated for the
-website; this database is the long-term source of truth.
+dashboard; this database is the long-term source of truth.
 
 Design (per DATA_STRATEGY.md):
   - ohlcv_bars        : daily OHLCV per market (yfinance)

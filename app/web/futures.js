@@ -302,7 +302,7 @@ async function switchCommodity(key) {
       // Front history already cached → render the front month immediately.
       await selectCurveContract(frontIdx, true);
     } else if (document.body.classList.contains('card-mode')) {
-      // Card-mode (bot PNG export, ?card=): NO instant paint + background swap — the
+      // Card-mode (PNG export, ?card=): NO instant paint + background swap — the
       // chart SVG must not exist before the front month is in place, or the exporter's
       // screenshot freezes the continuous series (race). On a fetch error the existing
       // continuous fallback kicks in via fallbackToContinuous=true (an honest degrade).
@@ -331,12 +331,12 @@ async function switchCommodity(key) {
 
 // ── 3/3 strip (top of the Futures tab) ──────────────────────────────────────
 // The futures markets where all 3 signals (Seasonals · COT Hedging · Term Structure) align in one
-// direction — a full 3/3, the setup definition the Screener, the Weekly Outlook and the content
-// bot share (screenerSetup, from screener.js), filtered to count === 3 here. A 2/3 is a two-to-one
+// direction — a full 3/3, the setup definition the Screener and the Weekly Outlook
+// share (screenerSetup, from screener.js), filtered to count === 3 here. A 2/3 is a two-to-one
 // split among three signals, not a setup one signal short, and is not listed.
 // One line above the chart. Until 2026-09-12 this was a two-column board under the contract
 // specs, the last thing on the page anyone reached. Reads the shared screenerData; on-screen only,
-// never rendered in card-mode (so content-bot PNGs are unchanged). Currency futures are listed
+// never rendered in card-mode (so card PNGs are unchanged). Currency futures are listed
 // like every other market: the Forex tab scores pairs and never says that a currency is at 3/3,
 // so leaving them out here hid the setup from both tabs.
 

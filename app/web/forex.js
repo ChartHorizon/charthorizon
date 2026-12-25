@@ -267,10 +267,10 @@ const FX_PAIR_ORDER = [
   ['CHF','JPY'],
 ];
 
-// TELEGRAM-SIGNAL threshold: the content bot only posts an FX pair as a signal when its
+// SIGNAL threshold of the card export: an FX pair only counts as a signal when its
 // base-minus-quote score spread is at least this strong (out of fxMaxPairSpread() = 10).
 // Quality over quantity. NOTE: the on-screen Forex-tab heatmap ignores this and always
-// shows the strongest pairs; this gate is for the Telegram signal (bot + ?card=fx) only.
+// shows the strongest pairs; this gate is for the exported card (?card=fx) only.
 // 6/10 (60.0%) replaced 7/12 (58.3%) when the score dropped from four signals to three —
 // a slight tightening, not a loosening (5/10 would be 50%, a real loosening).
 const FX_PAIR_MIN_SPREAD = 6;
@@ -423,7 +423,7 @@ function fxPairTile(p, tone) {
   const text = `<span class="fx-pair-name">${pair}</span>
     <span class="fx-pair-spread">${label}</span>`;
   // Two buttons side by side: the pair (its hit area covers the tile, styles.css) and Watchlist.
-  // A focusable div around a button announced neither as what it is. The bot's card is a picture.
+  // A focusable div around a button announced neither as what it is. An exported card is a picture.
   const open = _isCardMode() ? text
     : `<button type="button" class="fx-pair-open" data-focus-key="open-${pair}" onclick="openFxPairChart('${p.base.key}','${p.quote.key}','${p.base.cur}','${p.quote.cur}')" title="Open ${pair} chart">${text}</button>`;
   return `<div class="fx-pair ${tone}" style="${fxPairHeat(p.spread, tone, p.heat)}">
@@ -433,7 +433,7 @@ function fxPairTile(p, tone) {
 }
 
 // The shelves describe, they do not instruct: "Pairs to buy" read as advice under a risk
-// notice, on the Forex tab and on the bot's FX card alike. Only the empty line differs, because
+// notice, on the Forex tab and on the exported FX card alike. Only the empty line differs, because
 // only the card filters at FX_PAIR_MIN_SPREAD.
 function fxPairShelf(title, tone, rows) {
   const card = _isCardMode();
@@ -552,8 +552,8 @@ function renderFxSection() {
 
   const canonicalPairs = fxCanonicalPairs(ranking);
   // On-screen heatmap surfaces the strongest pairs generally (no hard cutoff). The
-  // >= FX_PAIR_MIN_SPREAD gate is a TELEGRAM-SIGNAL threshold only (content bot + the
-  // ?card=fx export), so the Forex tab stays informative even when nothing is signal-grade.
+  // >= FX_PAIR_MIN_SPREAD gate is the exported card's signal threshold only
+  // (?card=fx), so the Forex tab stays informative even when nothing is signal-grade.
   const bullishPairs = canonicalPairs.filter(p => p.signed > 0);
   const bearishPairs = canonicalPairs.filter(p => p.signed < 0);
   const bullPairSort = (x, y) =>
@@ -590,7 +590,7 @@ function renderFxSection() {
   }
 }
 
-// ── Card-mode: branded FX heatmap card for the content bot (?card=fx) ──
+// ── Card-mode: branded FX heatmap card (?card=fx) ──
 // Uses the REAL heatmap fragments (currency-strength columns + filtered pair shelves),
 // merely wrapped in an export frame with a header (EXPORT_BRAND · data-as-of · export
 // time) and a risk disclaimer. Screenshotted headlessly as a DOM element (no SVG export,
@@ -790,7 +790,7 @@ function renderFxPairChart(baseCur, quoteCur, bars, direction) {
   const chartBg = `<rect x="0" y="0" width="${W}" height="${totalH}" fill="${CHART_THEME.bg}" rx="7"/>`;
 
   // Export header context (read by getChartExportContext) + an optional runway from the
-  // card URL (?rw=<days>&until=<iso>) that the bot computed from fx_backfill.
+  // card URL (?rw=<days>&until=<iso>), computed by the caller.
   let runway = null;
   const _rw = parseInt(_q.get('rw') || '', 10);
   if (_rw > 0) runway = { days: _rw, until: _q.get('until') || '', note: `before the FX score-spread falls below ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()}` };

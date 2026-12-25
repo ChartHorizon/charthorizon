@@ -13,7 +13,7 @@ const screenerFilters = { setup: new Set(), seasonal: new Set(), cot_hedge: new 
 let screenerView = 'daily';   // 'daily' (live screener) | 'weekly' (3/3 + 2/3 outlook)
 let screenerWeekSel = 0;      // Weekly Outlook: 0 = this week, 1 = next week
 
-// Weekly Outlook inline charts: the bot's 3/3 period log (start = "when first
+// Weekly Outlook inline charts: the generator's 3/3 period log (start = "when first
 // triggered") is reused to shade the 3/3 band + entry/drop markers. Charts render
 // lazily (IntersectionObserver) and redraw on resize so they stay crisp/dynamic.
 let _wkThreeThreeLog = null;     // cached ff_data/three_three_log.json ({} if absent)
@@ -419,7 +419,7 @@ async function openScreenerRow(key) {
 }
 
 // ── Weekly Outlook: all 3/3 + all 2/3 setups, each annotated with its next seasonal
-// event. The 3/3 / 2/3 derivation mirrors chartbot/filter.py's aligned(): |score| == 3;
+// event. The 3/3 / 2/3 derivation reads the generator's score: |score| == 3;
 // the seasonal dates come from screener.json's per-market seasonal_event (generator).
 
 const SIG_KEYS = ['seasonal', 'cot_hedge', 'structure'];
@@ -603,7 +603,7 @@ function wkBlock(r, setup, withChart) {
 }
 
 // The consolidated header stat line. For a 2/3 onset it reuses the seasonal "→ 3/3" note.
-// For a live 3/3 it reads the bot's period log (when the setup first triggered + the
+// For a live 3/3 it reads the 3/3 period log (when the setup first triggered + the
 // seasonal runway). Before the log has loaded — or when no period is recorded yet — it
 // falls back to the seasonal note; renderWeeklyOutlook re-renders once the log lands.
 function wkStatLine(r, setup) {
@@ -675,7 +675,7 @@ function renderWeeklyOutlook() {
   const body = document.getElementById('screenerWeeklyBody');
   if (!body || !screenerData) return;
 
-  // The header stat line reads the bot's 3/3 period log (also used by the charts). If it
+  // The header stat line reads the 3/3 period log (also used by the charts). If it
   // hasn't loaded yet, fetch it and re-render once it lands so "Active / since / runway"
   // fill in — the first paint shows the seasonal note as a graceful fallback.
   if (_wkThreeThreeLog === null) {
@@ -884,7 +884,7 @@ async function wkRenderChart(el) {
 
 // Draw (or redraw) the chart in the Futures-tab layout — rounded background, round-
 // level price grid, themed candles, bottom date axis — plus the 3/3 band + entry/
-// drop markers from the bot log. Synchronous + sized to the live container width,
+// drop markers from the 3/3 log. Synchronous + sized to the live container width,
 // so resize just re-runs this. Mirrors the native chart in chart.js / forex.js.
 function wkDrawChart(el) {
   const key = el.dataset.key, dir = el.dataset.dir, meta = INDEX[key];

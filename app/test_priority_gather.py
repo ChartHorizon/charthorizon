@@ -471,7 +471,7 @@ class SettleEdgeTest(_FrontsBase):
         self._at(datetime(2026, 9, 11, 18, 0, tzinfo=ET))
         # 1,000 lots against a 50,000 norm: under 15 %, so the generator drops 09-11. The
         # file is the next run's (complete_for), but carries no server stamp: inside the
-        # 600 s retry floor the server must still refetch it, or the 23:30 bot's card would
+        # 600 s retry floor the server must still refetch it, or an evening card export would
         # be STALE_CARD on Thursday's candle.
         self._seed("CLV26.NYM", _frame_to(date(2026, 9, 11), days=300, freq="B",
                                           volume=50000, last_volume=1000))

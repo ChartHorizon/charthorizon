@@ -116,7 +116,7 @@ CONTINUOUS_CHART_PERIOD = "20y"
 _REUSE_PERIODS = (contract_history_cache.PERIOD, CONTINUOUS_CHART_PERIOD)
 
 # Reuse of the files of one settle (contract_history_cache.is_complete_answer). Off unless a
-# generator run turned it on for its settle — the server, the content bot and every test that
+# generator run turned it on for its settle — the server and every script or test that
 # imports this module keep asking Yahoo as before. Set once before a run's pool starts and
 # cleared after it, so the workers only ever read it; the count is under the lock.
 _reuse_lock = threading.Lock()

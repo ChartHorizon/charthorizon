@@ -62,6 +62,7 @@ __all__ = [
     '_screener_seasonal_event',
     '_screener_seasonal_signal',
     '_screener_structure_signal',
+    '_SeasonalCurve',
     '_seasonal_aggregate_dir',
     '_seasonal_bridge_pauses',
     '_seasonal_confirmed_votes',
@@ -74,6 +75,7 @@ __all__ = [
     '_seasonal_min_move',
     '_seasonal_path',
     '_seasonal_runs',
+    '_seasonal_season_edges',
     '_seasonal_season_share',
     '_seasonal_signal_at',
     '_seasonal_smear',
@@ -177,12 +179,29 @@ SEASONAL_MAX_WINDOW = 100   # 'max' curve: large enough to use every available y
 #     live cattle's year-end rise (12 Dec - 3 Jan, up in 14 of the last 15 years) measured 0.20
 #     and fell out. Board-wide on that day's data: 83 seasons -> 104, directional market-days
 #     2,422 -> 2,857; soybean oil turned bearish and the kiwi bullish that day.
+#
+# (5) Season edges — SEASONAL_EDGE_PACE. Steps 1-4 say WHICH seasons there are; this one says
+#     from when to when: from the day after the curves' low to the day of their top, read off
+#     the curves the Seasonals tab draws (operator, 2026-12-25: platinum "9.12 bis 26.12", the
+#     Australian dollar "19.12 bis 11. Januar", where the vote said Dec 2 - Jan 1 and Dec 23 -
+#     Jan 10). A 21-day window cannot place a turn to the day: it answers late to a low, and a
+#     steep rise keeps it positive past the top. An edge moves at most SEASONAL_HALF_WINDOW_DAYS,
+#     which is as far as the vote can see. Days at either end on which the curves make less than
+#     SEASONAL_EDGE_PACE of the season's average daily move are not part of it: platinum stood
+#     hardly higher on Dec 8 than on Nov 27, and then made its whole rise in 18 days. They
+#     do belong to it when three of the four curves make that pace on them, the vote's own
+#     majority: the average is then slow only because one curve still runs the other way, and one
+#     curve does not hold a season back. WTI's low is Dec 9 (5Y, 10Y and Max had turned by Dec 10), and
+#     its 15Y curve, falling on to Dec 18, had moved the start to Dec 19 (operator, 2026-12-25). A
+#     season shorter than SEASONAL_MIN_SEASON_DAYS between its edges does not count (step 4's
+#     rule, on the span the badge now shows).
 SEASONAL_MIN_RUN_DAYS = 3   # a raw run must hold >= this many days to count as real (flicker filter)
 SEASONAL_WINDOW_DAYS = 3
 SEASONAL_MIN_SEASON_DAYS = 14
 SEASONAL_MIN_SEASON_SHARE = 0.20
 SEASONAL_HALF_WINDOW_DAYS = 10   # a day is judged on the 21 days centred on it (_seasonal_direction_at)
 SEASONAL_MAX_PAUSE_DAYS = 7      # neutral days between two same-direction runs that still make one season
+SEASONAL_EDGE_PACE = 0.30        # days slower than this share of the season's average pace are not its first or last
 
 # A year with a hole longer than this between two of its bars is left out of every seasonal curve:
 # the hole is flat-filled, so it draws a season that never traded (platinum 2006-2007 carry 63-day
@@ -211,6 +230,16 @@ def _max_gap_days(rows):
     """Largest calendar-day distance between two consecutive (date, value) rows."""
     days = [date.fromisoformat(d[:10]) for d, _ in rows]
     return max(((b - a).days for a, b in zip(days, days[1:])), default=0)
+
+
+class _SeasonalCurve(list):
+    """A smoothed 365-day seasonal curve that also carries the unsmoothed one it was built from
+    (`drawn`): the line the Seasonals tab draws. The vote reads the smoothed levels, the season
+    edges (_seasonal_season_edges) the drawn ones, whose lows and tops the smoothing would move."""
+
+    def __init__(self, smoothed, drawn):
+        super().__init__(smoothed)
+        self.drawn = drawn
 
 
 def _seasonal_window_curve(rows, years, latest_full):
@@ -276,7 +305,7 @@ def _seasonal_window_curve(rows, years, latest_full):
     def smooth(i, radius=3):
         return sum(at(i + off) for off in range(-radius, radius + 1)) / (2 * radius + 1)
 
-    return [smooth(i) for i in range(365)], len(paths)
+    return _SeasonalCurve([smooth(i) for i in range(365)], raw_curve), len(paths)
 
 
 def _seasonal_path(curve, start, days):
@@ -602,11 +631,63 @@ def _seasonal_drop_minor_seasons(conf, curves):
     return kept
 
 
+def _seasonal_season_edges(seq, curves):
+    """Season edges: every run of the gated sequence laid from the day after its curves' low to
+    the day of their top (from the top to the low for a bearish one). Read off the drawn curves,
+    each on its own yearly range, averaged. The low is searched up to the middle of the run and
+    the top from there on, each at most SEASONAL_HALF_WINDOW_DAYS outside it and never past the
+    middle of the neighbouring season. A day belongs to the season only if the move gains by it:
+    at least SEASONAL_EDGE_PACE of the average daily move between the plain low and top, so a
+    curve creeping along before its rise does not open the season. The slow days stay when three
+    of the four curves make that pace on them: a single curve still running the other way does
+    not move an edge. What is then shorter than SEASONAL_MIN_SEASON_DAYS is dropped. Returns a
+    new list."""
+    n = len(seq)
+    out = [0] * n
+    drawn = [getattr(c, "drawn", c) for c in curves]
+    ranges = [max(c) - min(c) for c in drawn]
+    runs = _seasonal_runs(seq)
+    for i, (start, length, v) in enumerate(runs):
+        before = after = SEASONAL_HALF_WINDOW_DAYS
+        if len(runs) > 1:
+            prev_start, prev_length, _ = runs[i - 1]
+            next_start, next_length, _ = runs[(i + 1) % len(runs)]
+            before = min(before, (start - (prev_start + prev_length // 2)) % n)
+            after = min(after, (next_start + next_length // 2 - (start + length - 1)) % n)
+        first = start - before
+        paths = [[v * level / rng for level in _seasonal_path(c, first, before + length - 1 + after)]
+                 for c, rng in zip(drawn, ranges) if rng > 0]
+        level = [sum(day) / len(paths) for day in zip(*paths)]
+        mid = before + length // 2
+
+        def turns(pace):
+            low = min(range(mid + 1), key=lambda d: (level[d] - pace * d, -d))       # the last low
+            top = max(range(mid, len(level)), key=lambda d: (level[d] - pace * d, -d))   # the first top
+            return low, top
+
+        plain_low, plain_top = turns(0.0)
+        pace = SEASONAL_EDGE_PACE * (level[plain_top] - level[plain_low]) / max(1, plain_top - plain_low)
+
+        def most_move(a, b):
+            return b > a and sum(p[b] - p[a] >= pace * (b - a) for p in paths) >= 3
+
+        low, top = turns(pace)
+        if most_move(plain_low, low):
+            low = plain_low
+        if most_move(top, plain_top):
+            top = plain_top
+        if top - low < SEASONAL_MIN_SEASON_DAYS:
+            continue
+        for d in range(low + 1, top + 1):
+            out[(first + d) % n] = v
+    return out
+
+
 def _seasonal_gated_sequence(curves):
     """365-day direction sequence (+1 / -1 / 0) -- the canonical seasonal direction by
     day-of-year, shared by the screener signal, the Weekly-Outlook event, and the
-    content-bot backfill. Each curve votes on the window centred on the day
-    (_seasonal_direction_at), then four gates (see the SEASONAL_* comment above):
+    3/3 period log. Each curve votes on the window centred on the day
+    (_seasonal_direction_at), then five steps (see the SEASONAL_* comment above):
       1. Flicker filter -- raw 3-of-4 runs shorter than SEASONAL_MIN_RUN_DAYS are dropped,
          so a one/two-day pre-run flicker never becomes the onset (no Vorlauf).
       2. Pause bridge -- two runs of one direction at most SEASONAL_MAX_PAUSE_DAYS apart are
@@ -617,6 +698,8 @@ def _seasonal_gated_sequence(curves):
          extends a confirmed run's tail and never pulls an onset earlier.
       4. Season gate -- a season shorter than SEASONAL_MIN_SEASON_DAYS, or fainter than
          SEASONAL_MIN_SEASON_SHARE of its curves' range, does not count at all.
+      5. Season edges -- what is left runs from the day after its curves' low to the day of
+         their top, as the Seasonals tab draws them.
     All-zero when there are fewer than four distinct curves."""
     n = 365
     if not curves or len(curves) < 4:
@@ -625,7 +708,7 @@ def _seasonal_gated_sequence(curves):
     raw = [_seasonal_vote([_seasonal_direction_at(c, d, m) for c, m in zip(curves, moves)])
            for d in range(n)]
     conf = _seasonal_bridge_pauses(_seasonal_confirmed_votes(raw))
-    return _seasonal_smear(_seasonal_drop_minor_seasons(conf, curves))
+    return _seasonal_season_edges(_seasonal_smear(_seasonal_drop_minor_seasons(conf, curves)), curves)
 
 
 def _seasonal_signal_at(curves, doy, seq=None):
@@ -786,7 +869,7 @@ def _screener_cot_hedge_position(cot_series, days=182):
     The verdict above is a side and says nothing about distance, and the distance is
     sometimes the whole story: Ethereum cleared the midpoint by 39 contracts in the
     2026-08-25 report — 0.35% of its range — which is a crossing on the definition and a
-    coin-flip in fact. A consumer that reports turns (the weekly Ledger does) can only
+    coin-flip in fact. A consumer that reports turns can only
     tell those apart with a number.
 
     Deliberately re-derived from the same window rather than returned alongside the
@@ -825,8 +908,8 @@ def _screener_structure_signal(contracts, spread_series=None, as_of=None):
 
     Primary source is the market's own `calendar_spread_series` — the very series the
     calendar-spread pane draws, whose front leg is the volume-led lead contract. Reading
-    the signal off it keeps the screener, the chart and the chartbot's historical
-    reconstruction (`content/chartbot/backfill.py`) on ONE definition of "front"; the
+    the signal off it keeps the screener, the chart and the 3/3 log's historical
+    reconstruction (_three_three_at) on ONE definition of "front"; the
     nearest-expiry pair below disagrees with it whenever liquidity has rolled forward
     (e.g. soybean oil / live cattle in Aug 2026).
 
@@ -909,22 +992,17 @@ def build_screener_summary(by_cat, seasonal_curves=None):
                 # series' LAST point (see _screener_cot_hedge_signal), so dropping that point
                 # is exactly "as of the previous report" — not an approximation.
                 # One REPORT back, not one week: since the CFTC went semiweekly on 2026-12-16
-                # (Monday positions out Wednesday, Wednesday positions out Friday) the Hedgers'
-                # Ledger follows every release, so the previous report is the one the previous
-                # issue read. For one issue (2026-12-19, still weekly) this compared against
-                # the report a week back instead; the Ledger went twice weekly the same day.
-                # It is emitted here, next to the reading it is compared against, because
-                # the consumer is the Hedgers' Ledger, which reports the programs that
-                # TURNED. Deriving it over there would put a second copy of this definition
-                # in the content repo, which is the one thing the split between screener.py
-                # and blog/hedgeboard.py exists to prevent. None for a market with a single
-                # COT point — no previous reading, not a turn.
+                # (Monday positions out Wednesday, Wednesday positions out Friday) a turn is a
+                # turn against the release before it.
+                # It is emitted here, next to the reading it is compared against, so that a
+                # consumer that wants the programs that TURNED never needs a second copy of
+                # this definition. None for a market with a single COT point — no previous reading, not a turn.
                 "cot_hedge_prev": _screener_cot_hedge_signal((mk.get("cot_series") or [])[:-1]),
                 # Which COT cohort the two readings above are ABOUT. Not a signal, and the
                 # only non-signal field here, but the tracked book is not always the
                 # commercial one — the financial futures carry Leveraged Funds / Managed
                 # Money / Asset Manager, i.e. speculators. A consumer that names the cohort
-                # in prose (the Ledger does) would otherwise have to open the 60 MB market
+                # in prose would otherwise have to open the 60 MB market
                 # JSONs for one string per market, or guess — and guessing here means
                 # calling leveraged funds "hedgers".
                 "cot_label": ((mk.get("cot_series") or [{}])[-1] or {}).get("cot_label"),
@@ -949,14 +1027,14 @@ def build_screener_summary(by_cat, seasonal_curves=None):
 
 # ── 3/3 period log (ff_data/three_three_log.json) ─────────────────────────────
 #
-# The Weekly Outlook's shaded band and its "active since / runway" line, and the content
-# bot's card-mode markers, all read ONE file: three_three_log.json. It used to be written
-# by the bot alone, which meant an on-screen feature hung on a semi-automatic Telegram run
-# — cotton and soybean oil turned 3/3 after the last one and drew no band at all, while
-# lean hogs kept painting an OPEN band two days after it had fallen to 2/3. The generator
-# writes it now, on every refresh, from the same helpers build_screener_summary uses.
+# The Weekly Outlook's shaded band and its "active since / runway" line, and the
+# card-mode markers, all read ONE file: three_three_log.json. The generator writes it on
+# every refresh, from the same helpers build_screener_summary uses. Written less often it
+# goes stale on screen: cotton and soybean oil once turned 3/3 after the last write and drew
+# no band at all, while lean hogs kept painting an OPEN band two days after it had fallen
+# to 2/3.
 #
-# Two properties the bot's rebuild did not have:
+# Two properties that have to hold:
 #   1. It MERGES. The reconstruction below reaches exactly as far back as the market's
 #      calendar-spread series, which is trimmed on every refresh — so a rebuild from
 #      scratch silently forgets every period older than that window (orange juice's May

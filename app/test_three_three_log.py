@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Offline tests for the generator-side 3/3 period log (ff_data/three_three_log.json).
 
-The log used to be written by the content bot alone, so the Weekly Outlook's band went
-stale whenever the bot had not run: cotton and soybean oil turned 3/3 after the last bot
-run and showed no band at all, while lean hogs kept an OPEN band it had already left.
-The generator now owns the file, which means it must (a) reconstruct periods from the
+Written less often than the screener, the log lets the Weekly Outlook's band go stale:
+cotton and soybean oil once turned 3/3 after the last write and showed no band at all,
+while lean hogs kept an OPEN band it had already left. The generator owns the file, which means it must (a) reconstruct periods from the
 same signal helpers the screener uses, and (b) MERGE rather than overwrite -- the
 reconstruction only reaches as far back as the calendar-spread window, and orange juice's
 June period already sits outside it.

@@ -85,6 +85,13 @@ a = Analysis(
     excludes=["tkinter", "matplotlib", "pytest"],
     noarchive=False,
 )
+# pip's own bookkeeping stays out of the bundle: RECORD lists every installed file, and for a
+# --user install that spells out the build machine's home directory, account name included
+# (direct_url.json can do the same). Nothing reads them at runtime; importlib.metadata needs
+# only METADATA, and the licence files stay.
+_PIP_BOOKKEEPING = {"RECORD", "INSTALLER", "REQUESTED", "direct_url.json"}
+a.datas = [d for d in a.datas
+           if not (".dist-info" in d[0] and os.path.basename(d[0]) in _PIP_BOOKKEEPING)]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],

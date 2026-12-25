@@ -10,7 +10,7 @@ const CHART_EXPORT_WIDTH = 1200; // ~on-screen display size; height stays propor
 const CHART_EXPORT_TITLE_H = 70; // header band: brand rows + a metadata row (data-as-of / export time).
 // A rasterisation DENSITY, which is not what CHART_EXPORT_WIDTH is, and confusing the two is
 // what made the Macro Shift export look soft. That constant is an output *contract*: the card
-// exports are cut against 1200px downstream (Telegram, the blog, the cover chart), so card mode
+// exports are cut against 1200px downstream, so card mode
 // keeps it exactly. Every other export rasterises whatever the window happens to be showing,
 // and there `targetWidth / svgW` is only an upscale while the source SVG is narrower than
 // 1200 — which is true of the Futures chart (its column is ~880 wide, so 1.36x) and false of
@@ -30,18 +30,18 @@ function exportScale(targetWidth, svgW, cardMode) {
 // The domain, not the product name: a shared chart should say where it came from.
 const EXPORT_BRAND = 'Chart-Horizon.com';
 
-// Risk disclaimer baked into the bottom of CARD-MODE exports only (the Telegram/social
-// cards). The normal in-app chart export stays clean. Kept to one line (no emoji, so it
+// Risk disclaimer baked into the bottom of CARD-MODE exports only.
+// The normal in-app chart export stays clean. Kept to one line (no emoji, so it
 // renders reliably in canvas fillText).
 const CARD_RISK_DISCLAIMER =
   'Not financial advice · educational only · futures trading involves substantial risk of loss · '
   + 'seasonal & positioning signals do not guarantee future results';
 
-// Export color palette — follows the active theme so card-mode (the content-bot's
-// PNGs) and in-app downloads match the on-screen look. Card-mode runs in dark, so
+// Export color palette — follows the active theme so card-mode
+// PNGs and in-app downloads match the on-screen look. Card-mode runs in dark, so
 // the exported cards are dark/navy; light keeps the original white card.
 function exportPalette() {
-  // Blog cards in the website's newsprint (PAPER_CARD_COLORS in core.js): the category takes the
+  // Paper cards, the newsprint palette (PAPER_CARD_COLORS in core.js): the category takes the
   // gold-ink of the paper's datelines, and the wordmark recedes to muted ink instead of orange.
   if (typeof _isPaperCard === 'function' && _isPaperCard()) {
     return { bg: '#fbfbf9', cat: '#7d641e', name: '#17150f', sym: '#736b5c', brand: '#736b5c', meta: '#736b5c', sep: '#ddd9d0', strong: '#17150f' };
@@ -148,7 +148,7 @@ function getChartExportContext(kind = null) {
     name: meta.display_name || 'Chart',
     symbol: document.getElementById('chartSym')?.textContent || '',
     asOf: exportAsOfDate(getCurrentCfg(), true),
-    // Card-mode: only the Telegram/social cards get a risk disclaimer + seasonal runway
+    // Card-mode: only the exported cards get a risk disclaimer + seasonal runway
     // in the export footer band (the normal in-app export stays clean).
     cardMode: document.body.classList.contains('card-mode'),
     runway: (document.body.classList.contains('card-mode') && window.__threeThreeLog
@@ -259,7 +259,7 @@ function svgOpacity(el) {
   // (lowest-priority) CSS declaration, so getComputedStyle already returns it —
   // reading both and multiplying SQUARED every translucent element in the PNG
   // export: the card-mode 3/3 band shipped at 0.04 instead of 0.2 (invisible once a
-  // card is scaled into a video insert), the COT bars at 0.49 instead of 0.7. The
+  // card is scaled down), the COT bars at 0.49 instead of 0.7. The
   // attribute is only a fallback for a computed value the browser won't hand over.
   const css = window.getComputedStyle(el).opacity;
   if (Number.isFinite(Number.parseFloat(css))) return parseNum(css, 1);
@@ -463,7 +463,7 @@ function drawSvgNode(ctx, node) {
   if (cls.includes('chart-draw-handle') || cls.includes('chart-draw-preview')) return;
   // Only what the browser actually paints. The measure tool's layer sits in every chart at
   // display:none, and its two circles carry no cx/cy (so 0,0) and no fill (so black): drawn
-  // anyway, they put a black dot in the plot's top-left corner of every PNG, bot cards included.
+  // anyway, they put a black dot in the plot's top-left corner of every PNG, exported cards included.
   const css = window.getComputedStyle(node);
   if (css.display === 'none' || css.visibility === 'hidden') return;
 
@@ -588,10 +588,10 @@ function drawnLastBarIso(cfg) {
   return null;
 }
 
-// A market card whose last candle is behind the settled EoD is refused, loudly. The 2026-09-11
-// Hedgers' Ledger shipped Thursday's candles under a note about Friday's release: shot three
-// minutes before the settle, off a contract cache that did not know which settle it was built
-// for. STALE_CARD lets the bot-side capture tell this apart from a render failure. Card mode
+// A market card whose last candle is behind the settled EoD is refused, loudly: exported
+// three minutes before the settle, or off a contract cache that does not know which settle it
+// was built for, Friday's card would end on Thursday's candle. STALE_CARD lets the capturing
+// script tell this apart from a render failure. Card mode
 // only, and only a market card: the FX pair card draws a synthetic series, and the in-app
 // export stays the user's own business.
 async function assertCardNotStale(kind) {
@@ -818,7 +818,7 @@ function panesHeight(state, k = 1) {
 // The price pane takes what the panes leave. When that is less than FIT_PRICE_COMFORT the panes
 // give way first, down to FIT_PANE_MIN of their height, then the price pane down to FIT_PRICE_MIN.
 // Below that the page scrolls: a chart squeezed further could not be read.
-// Never in card mode: a card's proportions follow the column's width, and the bot's PNGs with them.
+// Never in card mode: a card's proportions follow the column's width.
 const FIT_PRICE_COMFORT = 220;
 const FIT_PRICE_MIN = 160;
 const FIT_PANE_MIN = 0.65;
@@ -1078,9 +1078,8 @@ function frontContractIndex(contracts) {
 
 // What a drawn single contract is called on screen: "Front Month" for the lead (the FRONT row
 // of the forward curve, the Charts tab's Front Month), "Single Contract" for any other month.
-// Card mode keeps "Single Contract" on purpose: content/chartbot/export.py and
-// content/livermore/blog/screenshots.py wait for exactly that text in #chartSym before they
-// export, as proof the front contract (not the continuous series) is drawn.
+// Card mode keeps "Single Contract" on purpose: a capturing script waits for exactly that text in #chartSym before it
+// exports, as proof the front contract (not the continuous series) is drawn.
 function contractRoleLabel(cfg, contract) {
   if (!contract || _isCardMode()) return 'Single Contract';
   const list = (cfg && cfg.contracts) || [];
@@ -1877,7 +1876,7 @@ function bindChartCrosshair(wrap, cfg) {
 
 // Display-only live overlay: splice the latest live tick for the ACTIVE symbol onto a
 // COPY of the bars. Never mutates the persisted series (catCache / contract.chart_history)
-// and never runs in card-mode (content-bot PNGs stay byte-stable). `liveQuotes` is owned by
+// and never runs in card-mode (card PNGs stay byte-stable). `liveQuotes` is owned by
 // live.js (symbol -> {day, price, open?, high?, low?} — the still-forming bar's intraday
 // OHLC when Yahoo provides it, so the provisional candle has a real body + wicks instead of
 // a flat single-price mark). The typeof guard keeps this safe if live.js is absent.
@@ -1987,7 +1986,7 @@ function loadChart(cfg, opts = {}) {
   const body = document.getElementById(bodyId);
   const chartSource = getActiveChartSource(cfg);
   const fullHist = chartSource.history || [];
-  const isCard = _isCardMode();   // the bot's cards keep their geometry and their labels
+  const isCard = _isCardMode();   // exported cards keep their geometry and their labels
   const restoreFocus = keepFocusIn(body);   // the controls live in this body and are redrawn with it
   const symEl = document.getElementById(symId);
   if (symEl) {
@@ -2079,7 +2078,7 @@ function loadChart(cfg, opts = {}) {
   // Empty space kept to the RIGHT of the newest candle, so a drawing can be dragged into the
   // future instead of stopping dead at the last bar. Charts tab only: opts.drawings is set by
   // renderBigChart alone, so the Futures tab, Macro Shift, the Weekly Outlook and card-mode
-  // keep their exact old geometry -- which is what keeps the content bot's PNGs byte-stable.
+  // keep their exact old geometry -- which is what keeps the card PNGs byte-stable.
   const rightMargin = opts.drawings ? Math.round(innerW * CHART_DRAW_RIGHT_MARGIN) : 0;
   const plotW = Math.max(120, innerW - edgePad * 2 - rightMargin);
   const n = bars.length;
@@ -2454,7 +2453,7 @@ function loadChart(cfg, opts = {}) {
   // years, not the visible slice — and projected onto the drawn points, so it lands on the pane's
   // own contract scale. `=== true` on purpose: the Futures tab carries no OI/COT flags (undefined
   // !== false keeps those panes on), and card mode renders through this same state, so anything
-  // looser would put a new line on the content bot's PNGs.
+  // looser would put a new line on the card PNGs.
   const showOiSeasonal = showOi && chartState.showOiSeasonal === true && typeof buildOiSeasonalCurve === 'function';
   let oiSeasonalCurve = null, oiSeasonalPoints = [];
   if (showOiSeasonal) {
@@ -2560,7 +2559,7 @@ function loadChart(cfg, opts = {}) {
     const cotLayout = cotBarLayout(cotBars.map(d => xForDate(d.date)), plotW);
     const barW = Math.max(1, Math.min(14, cotLayout.step * 0.55));
     let bars2 = '';
-    // Paper cards (core.js PAPER_CARD_COLORS) draw the bars in the website's bull/bear; the app
+    // Paper cards (core.js PAPER_CARD_COLORS) draw the bars in their own bull/bear; the app
     // keeps its own green/red, from tokens that are not bull/bear: a Layout preset recolours the
     // candles, never the COT read (--chart-cot-long/-short, deeper on the light ground).
     const paperCard = typeof _isPaperCard === 'function' && _isPaperCard();
@@ -2654,7 +2653,7 @@ function loadChart(cfg, opts = {}) {
   const rangeLabel = { '6m':'6 Months', '12m':'12 Months', '5y':'5 Years', '20y':'20 Years', 'max':'Max History' }[chartState.range] || '';
 
   // Source legend, placed to the right of the OI heading.
-  // Capitals only on the bot's cards; on screen the headings read like the rest of the page.
+  // Capitals only on exported cards; on screen the headings read like the rest of the page.
   const headCase = isCard ? s => s : s => s.replace(/TOTAL|CONTRACT|CONTINUOUS/, w => w.toLowerCase());
   const headSpacing = isCard ? ' letter-spacing="0.05em"' : '';
   const oiHeadingText = isCard
@@ -2687,7 +2686,7 @@ function loadChart(cfg, opts = {}) {
         <text x="${padL}" y="${volumeTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${isCard ? 'VOLUME' : 'Volume'} (${headCase(volumeHeading)})</text>
         ${volumeSvg}` : '';
 
-  // The panes speak the Screener's names, on screen and on the bot's cards alike: COT Hedging
+  // The panes speak the Screener's names, on screen and on exported cards alike: COT Hedging
   // for the midpoint read, the Term Structure's premium/discount for the spread's sign.
   const rangeShort = RANGE_SHORT[chartState.range] || String(chartState.range).toUpperCase();
   const cotHeading = cotHedgingActive
@@ -2750,7 +2749,7 @@ function loadChart(cfg, opts = {}) {
     showCot ? `COT report: ${esc(cotReport)}${latestCotDate ? `, positions of ${fmtBoardDate(latestCotDate)}` : ''}` : null,
     priceLegendText + (showOi || showCot ? '' : ', candlesticks aggregated from settled daily EoD'),
   ].filter(Boolean).map(t => `<span>${t}</span>`).join('');
-  // Card-mode (content bot only, via ?card=): 3/3 period shading from
+  // Card-mode (via ?card=): 3/3 period shading from
   // window.__threeThreeLog. Happens EXCLUSIVELY here — the normal dashboard stays clean.
   // (Entry and exit/drop markers were removed on purpose — only the band remains.)
   let cardShade = '';

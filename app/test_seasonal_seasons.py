@@ -1,14 +1,14 @@
 # ── test_seasonal_seasons.py ── Only long, distinct seasons count.
 # The seasonal signal is one day-of-year sequence built from the four seasonal curves (screener.py),
-# shared by the screener, the Weekly Outlook, the 3/3 log and the content bot. Pinned here:
+# shared by the screener, the Weekly Outlook, the 3/3 log and the card export. Pinned here:
 #   - a season shorter than SEASONAL_MIN_SEASON_DAYS, or whose curves move less than
 #     SEASONAL_MIN_SEASON_SHARE of their range, is removed whole and leaves no stub behind;
-#   - a season that passes is exactly what it was without the gate, and one that a removed
-#     opposite season had been cutting into gets those days back;
+#   - a removed season stops cutting into an opposite neighbour, which gets those days back;
 #   - a curve is read across Dec 31 as continuing from December, so a market's yearly drift is
 #     never voted as a December season (cocoa's 5Y curve "fell" 73 points in 21 days that way);
-#   - a season is on from its curves' low to their top, as the Seasonals tab draws them, not half
-#     a window early at both ends (coffee read neutral mid-rise on 2026-11-19);
+#   - a season runs from the day after its curves' low to the day of their top, as the Seasonals
+#     tab draws them: the days a curve creeps along before the rise, or falls after the top, are
+#     not part of it (platinum's December season ran Dec 2 - Jan 1 on a rise of Dec 9 - Dec 26);
 #   - a pause of up to SEASONAL_MAX_PAUSE_DAYS inside a season does not split it.
 # Run from app/:  python3 -m unittest test_seasonal_seasons -v
 # No network.
@@ -22,6 +22,7 @@ from screener import (
     SEASONAL_MAX_PAUSE_DAYS,
     SEASONAL_MIN_SEASON_DAYS,
     SEASONAL_MIN_SEASON_SHARE,
+    _SeasonalCurve,
     _seasonal_aggregate_dir,
     _seasonal_bridge_pauses,
     _seasonal_confirmed_votes,
@@ -30,6 +31,7 @@ from screener import (
     _seasonal_drop_minor_seasons,
     _seasonal_gated_sequence,
     _seasonal_runs,
+    _seasonal_season_edges,
     _seasonal_season_share,
     _seasonal_smear,
 )
@@ -80,13 +82,12 @@ def _quiet_new_year_rows(years=20, first_year=2005):
 
 class SeasonGateTests(unittest.TestCase):
 
-    def test_a_long_distinct_season_passes_untouched(self):
+    def test_a_long_distinct_season_passes(self):
         curves = _curves((100, 30, 10))
-        before = _ungated(curves)
-        runs = _seasonal_runs(before)
+        runs = _seasonal_runs(_ungated(curves))
         self.assertEqual(len(runs), 1)
         self.assertGreaterEqual(runs[0][1], SEASONAL_MIN_SEASON_DAYS)
-        self.assertEqual(_seasonal_gated_sequence(curves), before)
+        self.assertEqual(_seasonal_runs(_seasonal_gated_sequence(curves)), [(101, 30, 1)])
 
     def test_a_short_season_is_removed_whole(self):
         curves = _curves((100, 14, 10))
@@ -102,7 +103,7 @@ class SeasonGateTests(unittest.TestCase):
         before = _seasonal_runs(_ungated(curves))
         self.assertEqual(len(before), 2)
         self.assertTrue(all(length >= SEASONAL_MIN_SEASON_DAYS for _, length, _ in before))
-        self.assertEqual(_seasonal_runs(_seasonal_gated_sequence(curves)), [before[0]])
+        self.assertEqual(_seasonal_runs(_seasonal_gated_sequence(curves)), [(51, 30, 1)])
 
     def test_a_removed_season_leaves_no_stub_and_stops_cutting_its_neighbour(self):
         conf = [0] * N
@@ -119,32 +120,84 @@ class SeasonGateTests(unittest.TestCase):
 
 
 class SeasonTimingTests(unittest.TestCase):
-    """A season is on while its curves rise (or fall) as the Seasonals tab draws them. Judged on the
-    21 days AHEAD of each day, it ran half a window early at both ends: on while the curves were
-    still falling into the low, off ten days before the top. Coffee on 2026-11-19 read neutral in
-    the middle of its November rise, with all four curves still climbing for another nine days."""
+    """A season runs from the day after its curves' low to the day of their top, as the Seasonals tab
+    draws them. The vote alone cannot say so: it judges 21 days at a time, so it answers late to a
+    low (the Australian dollar's: Dec 18, on from Dec 23) and carries a steep rise past its top
+    (platinum's: Dec 26, on until Jan 1)."""
+
+    def _season(self, *ramps):
+        runs = _seasonal_runs(_seasonal_gated_sequence(_curves(*ramps)))
+        self.assertEqual(len(runs), 1)
+        first, length, v = runs[0]
+        return first, first + length - 1, v
 
     def test_a_rise_reads_bullish_from_its_low_to_its_top(self):
         for start, days in ((100, 30), (100, 40), (200, 60)):
-            with self.subTest(start=start, days=days):
-                curves = _curves((start, days, 10))         # drawn rising from `start` to `start + days`
-                runs = _seasonal_runs(_seasonal_gated_sequence(curves))
-                self.assertEqual(len(runs), 1)
-                first, length, v = runs[0]
-                last = first + length - 1
-                self.assertEqual(v, 1)
-                self.assertGreaterEqual(first, start)       # never before the low ...
-                self.assertLessEqual(first, start + 7)      # ... and within its first week
-                self.assertGreaterEqual(last, start + days - 1)   # still on up to the top ...
-                self.assertLessEqual(last, start + days + 3)      # ... and not lingering past it
+            with self.subTest(start=start, days=days):      # low on `start`, top on `start + days`
+                self.assertEqual(self._season((start, days, 10)), (start + 1, start + days, 1))
 
     def test_a_fall_is_timed_the_same_way(self):
-        runs = _seasonal_runs(_seasonal_gated_sequence(_curves((100, 30, -10))))
-        self.assertEqual(len(runs), 1)
-        first, length, v = runs[0]
-        self.assertEqual(v, -1)
-        self.assertTrue(100 <= first <= 107)
-        self.assertTrue(129 <= first + length - 1 <= 133)
+        self.assertEqual(self._season((100, 30, -10)), (101, 130, -1))
+
+    def test_creeping_days_before_the_rise_are_not_part_of_it(self):
+        # Platinum: hardly higher on Dec 8 than in late November, then the whole rise at once.
+        self.assertEqual(self._season((100, 20, 2), (120, 20, 20)), (121, 140, 1))
+
+    def test_one_curve_still_falling_does_not_hold_the_season_back(self):
+        # WTI, 2026-12-25: 5Y, 10Y and Max had their low by Dec 10, the 15Y fell on to Dec 18.
+        turned = _curves((100, 10, 1.5), (110, 25, 10))[0]
+        falling = _curves((100, 10, -3), (110, 25, 10))[0]
+        conf = [0] * N
+        for d in range(103, 135):
+            conf[d] = 1
+        self.assertEqual(_seasonal_runs(_seasonal_season_edges(conf, [turned] * 3 + [falling])),
+                         [(101, 35, 1)])
+        self.assertEqual(_seasonal_runs(_seasonal_season_edges(conf, [turned] * 2 + [falling] * 2)),
+                         [(111, 25, 1)])
+
+    def test_one_curve_already_falling_does_not_end_the_season(self):
+        rising = _curves((100, 25, 10), (125, 8, 1.2))[0]
+        topped = _curves((100, 25, 10), (125, 8, -3))[0]
+        conf = [0] * N
+        for d in range(103, 128):
+            conf[d] = 1
+        self.assertEqual(_seasonal_runs(_seasonal_season_edges(conf, [rising] * 3 + [topped])),
+                         [(101, 33, 1)])
+        self.assertEqual(_seasonal_runs(_seasonal_season_edges(conf, [rising] * 2 + [topped] * 2)),
+                         [(101, 25, 1)])
+
+    def test_a_fall_right_after_the_top_ends_the_season(self):
+        self.assertEqual(self._season((100, 25, 25), (125, 20, -8)), (101, 125, 1))
+
+    def test_a_season_across_the_year_end_keeps_its_edges(self):
+        curve, level = [], 100.0
+        for d in range(N):                      # rises Jan 1-11 and from Dec 17 on, flat between
+            curve.append(level)
+            level += 0.5 if d < 10 or d >= 350 else 0.0
+        curves = [list(curve) for _ in range(4)]
+        self.assertEqual(_seasonal_runs(_seasonal_gated_sequence(curves)), [(351, 25, 1)])
+
+    def test_a_season_whose_rise_is_too_short_does_not_count(self):
+        # Voted for more than two weeks, but all of the move is made in six days.
+        curves = _curves((92, 22, 3), (114, 6, 20), (120, 14, 2))
+        self.assertGreaterEqual(_seasonal_runs(_ungated(curves))[0][1], SEASONAL_MIN_SEASON_DAYS)
+        self.assertEqual(_seasonal_gated_sequence(curves), [0] * N)
+
+    def test_a_rise_and_the_fall_behind_it_meet_at_the_top(self):
+        runs = _seasonal_runs(_seasonal_gated_sequence(_curves((100, 30, 15), (130, 30, -15))))
+        self.assertEqual(runs, [(101, 30, 1), (131, 30, -1)])
+
+    def test_the_edges_are_read_off_the_drawn_curve_not_the_smoothed_one(self):
+        # Up to a sharp top, then straight down: the 7-day smoothing moves that top forward.
+        smoothed, drawn = _curves((100, 30, 10))[0], _curves((104, 30, 10), (134, 5, -9))[0]
+        curves = [_SeasonalCurve(smoothed, drawn) for _ in range(4)]
+        conf = [1 if 103 <= d <= 130 else 0 for d in range(N)]
+        self.assertEqual(_seasonal_runs(_seasonal_season_edges(conf, curves)), [(105, 30, 1)])
+
+    def test_the_built_curves_carry_what_the_tab_draws(self):
+        for c in _seasonal_distinct_curves(_quiet_new_year_rows()):
+            self.assertEqual(len(c.drawn), N)
+            self.assertAlmostEqual(c[180], sum(c.drawn[177:184]) / 7)
 
 
 class SeasonPauseTests(unittest.TestCase):

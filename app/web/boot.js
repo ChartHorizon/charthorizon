@@ -17,7 +17,7 @@ var _bootProgressTick = 0;            // bumped by _bootPhase; the stall watchdo
 var _bootWatchdogTimer = null;
 var _bootRevealed = false;            // set on reveal; the background pass must not write to a splash that is gone
 
-// Card-mode: ONLY the content bot calls `?card=<key>`. It configures the futures chart
+// Card-mode (`?card=<key>`, the headless card export): it configures the futures chart
 // (front month · daily · 12M or `range=6m` · spread + COT hedging program) for the PNG
 // export and draws the 3/3 markers — both happen exclusively here, the normal dashboard
 // is untouched.
@@ -55,7 +55,7 @@ if (_cardKey === 'fx') {
     window.__threeThreeLog = {};                 // skip the log entirely -> no band/marker/runway
     switchCommodity(_cardKey);
   } else {
-    // Load the 3/3 log (written by the bot), THEN render the chart so the markers are there.
+    // Load the 3/3 log (written by the generator), THEN render the chart so the markers are there.
     fetch(`${DATA_DIR}/three_three_log.json?v=${DATA_VERSION}`, { cache: 'no-store' })
       .then(r => (r.ok ? r.json() : {}))
       .then(log => { window.__threeThreeLog = log; })
@@ -64,7 +64,7 @@ if (_cardKey === 'fx') {
   }
 } else {
   // Cold start: the splash lifts as soon as the market on screen is drawable; the rest of
-  // the board loads behind it. Fire-and-forget (self-dismissing); runs only here, so bot
+  // the board loads behind it. Fire-and-forget (self-dismissing); runs only here, so card
   // PNGs are unaffected. bootWarmup() MUST come after the currentKey restore below — its
   // first phase is about exactly that market, and reading currentKey any earlier would warm
   // the default one and reveal on a chart the user is not looking at.
@@ -75,7 +75,7 @@ if (_cardKey === 'fx') {
   bootWarmup();
   switchCommodity(currentKey);
   // The 3/3 strip at the top of the Futures tab — normal dashboard
-  // only (the card-mode branches above never reach here, so bot PNGs are unchanged).
+  // only (the card-mode branches above never reach here, so card PNGs are unchanged).
   if (typeof ensureScreenerData === 'function') {
     ensureScreenerData().then(() => { try { renderFuturesHeat(); } catch (e) {} });
   }
@@ -96,17 +96,17 @@ if (_cardKey === 'fx') {
     if (savedPage && savedPage !== 'overview' && PAGE_IDS.has(savedPage)) switchPage(savedPage);
   } catch (e) {}
     // Surface any background EoD refresh as the watchlist progress bar (normal
-    // dashboard only — card-mode branches above never reach here, so bot PNGs are
+    // dashboard only — card-mode branches above never reach here, so card PNGs are
     // unchanged).
     if (typeof startRefreshPolling === 'function') startRefreshPolling();
     // The risk notice, on the first launch of this installation and never again — asked
-    // once the splash has lifted, never over it (disclaimer.js). Only here, so the bot's
+    // once the splash has lifted, never over it (disclaimer.js). Only here, so the
     // card-mode exports never meet a dialog; it checks card mode itself as well.
     if (typeof ensureRiskNotice === 'function') ensureRiskNotice();
     // "A newer version is out" (update.js). Nothing is asked unless the user switched the
     // automatic check on in Settings → Updates (off by default); then the local server asks
     // chart-horizon.com at most once a day and sends nothing about the user. Same branch,
-    // same reason as above: the bot's card-mode page never shows the notice.
+    // same reason as above: the card-mode page never shows the notice.
     if (typeof ensureUpdateNotice === 'function') ensureUpdateNotice();
 }
 
@@ -337,7 +337,7 @@ async function _bootWaitForFronts() {
 
 // After a finished refresh swapped every contract object (refresh.js applyRefreshedData):
 // warm leads, then nexts, from the server cache the fronts phase just filled. Card mode is
-// the content bot's page and must not change.
+// an export page and must not change.
 async function bootReattachFronts() {
   if (document.body.classList.contains('card-mode')) return;
   try {

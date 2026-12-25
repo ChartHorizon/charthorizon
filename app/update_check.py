@@ -1,7 +1,7 @@
 # ── update_check.py ── "A newer ChartHorizon is out": the one question the app asks
 # chart-horizon.com.
 #
-# The website publishes /version.json, rendered by Jekyll from the same `dl_version` (and
+# The website publishes /version.json, rendered from the same `dl_version` (and
 # per-platform `dl_macos` / `dl_windows` / `dl_linux` switches) that drive the download
 # buttons on /dashboard/. Nothing here needs bumping at a release: the file changes in the
 # very step that makes the new installers downloadable, and not before.
@@ -15,7 +15,7 @@
 #     daily check is OFF on a fresh installation and has to be switched on in Settings →
 #     About, and "Check now" there asks once, on the click, without switching it on;
 #   - switched on, it asks at most once a day (CHECK_INTERVAL_SECONDS), and only when an open
-#     page asks for it — never in card mode, so the content bot's server never phones out;
+#     page asks for it — never in card mode, so a headless export never phones out;
 #   - an unreadable settings file counts as switched OFF. A switch that protects privacy
 #     fails closed: the Settings card then shows it off, and turning it on rewrites the file.
 #

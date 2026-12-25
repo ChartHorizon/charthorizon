@@ -58,7 +58,7 @@ except ImportError:
 #  This file is now a thin orchestrator. The data-generation building
 #  blocks were split into focused modules (see CLAUDE.md). They are
 #  re-exported here so `import commodity_dashboard as cd` keeps exposing
-#  the full namespace (the content_bot relies on cd.<helper>), and so
+#  the full namespace (importers rely on cd.<helper>), and so
 #  this file stays runnable as a script (python3 commodity_dashboard.py).
 # ─────────────────────────────────────────────────────────────────────
 from market_config import *  # noqa: F401,F403
@@ -153,7 +153,7 @@ def _write_atomic(path, write_body):
     the previous file, and no temp, behind."""
     directory = os.path.dirname(path) or "."
     # mkstemp creates 0600. These payloads were 0644 when they were written in place,
-    # and the chartbot reads them, so carry the mode over rather than silently narrowing it.
+    # and other processes read them, so carry the mode over rather than silently narrowing it.
     try:
         mode = os.stat(path).st_mode & 0o777
     except OSError:
@@ -266,8 +266,8 @@ def _write_contract_history(symbol, now_et=None, period=contract_history_cache.P
 
     Two readers, two stamps. `settled_through` (the server's) is set only when the last bar
     reaches the cutoff: a shorter file must not stand as current behind
-    CONTRACT_HISTORY_RETRY_SECONDS, or the content bot, shooting straight after the 23:30
-    refresh, would hit STALE_CARD on it. A short or empty answer is still Yahoo's whole answer
+    CONTRACT_HISTORY_RETRY_SECONDS, or a card export straight after an evening refresh
+    would hit STALE_CARD on it. A short or empty answer is still Yahoo's whole answer
     for this settle — a thin far month that did not print, a month not listed yet — so it is
     written with `settled_through: null` (the server refetches it at once, as if there were no
     file) and `complete_for` (the next run of the same settle takes it instead of asking:
@@ -894,7 +894,7 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
                 or []
             )
         # Mark the bars where the native =F switched contract, so every seasonal curve — screener,
-        # 3/3 log, Seasonals tab, content bot — takes the same roll gaps out (mark_seasonal_roll_days).
+        # 3/3 log, Seasonals tab, card export — takes the same roll gaps out (mark_seasonal_roll_days).
         # Recomputed on every refresh, since the history itself is re-fetched once a year. Copies:
         # the price history this may fall back to is never touched. A failure leaves the history
         # unmarked, i.e. raw closes as before — never a lost refresh.
@@ -1005,11 +1005,10 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
     if first_pass:
         print("   · first pass: the 3/3 log and the SQLite archive wait for the complete run")
     else:
-        # The 3/3 period log behind the Weekly Outlook's shaded band and the content bot's
+        # The 3/3 period log behind the Weekly Outlook's shaded band and the
         # card-mode markers. Written HERE, next to the screener rows it is scored against,
-        # because it used to be written by the bot alone: an on-screen feature then hung on a
-        # semi-automatic Telegram run, and markets that turned 3/3 afterwards drew no band at
-        # all while ones that had fallen to 2/3 kept theirs. Merged into the stored file, not
+        # on every refresh: written by anything that runs less often, markets that turned 3/3
+        # afterwards draw no band at all while ones that fell to 2/3 keep theirs. Merged into the stored file, not
         # rebuilt — see _read_three_three_log.
         #
         # Wrapped defensively for the same reason as the SQLite mirror below, and one more
@@ -1035,7 +1034,7 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
         # 2a) Mirror everything into the durable SQLite EoD archive. The dashboard
         #     keeps reading the JSON above; the database is the long-term store and
         #     enables incremental updates. Wrapped defensively: a DB problem must
-        #     never break JSON generation / the website.
+        #     never break JSON generation / the dashboard.
         try:
             import eod_store
             db_path = os.path.join(data_dir, "charthorizon.db")

@@ -55,12 +55,22 @@ foreach ($doc in @("LICENSE", "packaging\public\RISK-NOTICE.txt")) {
 
 Write-Host "Building ChartHorizon $Version  (interpreter: $target)"
 
+# ---- Guard 4: nothing private goes into an installer ------------------------------
+# packaging\release_check.py reads the source here and the frozen bundle after PyInstaller:
+# this machine's home directory, account name and git identity, tokens, stray files.
+$setup = "dist\ChartHorizon-$Version-Windows-Setup.exe"
+if (Test-Path $setup) { Remove-Item $setup }      # a refused build must not leave an old one
+python packaging\release_check.py source
+Assert-LastExitOk "release_check source"
+
 python packaging\build_icons.py
 Assert-LastExitOk "build_icons.py"
 python -m PyInstaller packaging\charthorizon.spec --noconfirm --clean
 Assert-LastExitOk "PyInstaller"
+python packaging\release_check.py bundle dist\ChartHorizon
+Assert-LastExitOk "release_check bundle"
 
-# ---- Guard 4: the frozen .exe must actually be x64 --------------------------------
+# ---- Guard 5: the frozen .exe must actually be x64 --------------------------------
 # Read the PE machine field off the PyInstaller output, NOT off the -Setup.exe: that
 # stub is Inno Setup's own and always reports 0x014C (i386) no matter what it wraps.
 $exe = "dist\ChartHorizon\ChartHorizon.exe"
@@ -81,6 +91,5 @@ $env:CHARTHORIZON_VERSION = $Version
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\charthorizon.iss
 Assert-LastExitOk "Inno Setup (ISCC)"
 
-$setup = "dist\ChartHorizon-$Version-Windows-Setup.exe"
 if (-not (Test-Path $setup)) { throw "Inno Setup reported success but $setup is not there" }
 Write-Host ("Built {0} ({1:N1} MiB)" -f $setup, ((Get-Item $setup).Length / 1MB))

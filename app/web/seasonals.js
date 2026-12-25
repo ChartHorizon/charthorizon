@@ -130,6 +130,23 @@ function buildSeasonalCurve(history, yearsRequested) {
   };
 }
 
+// The runs of one direction in a `seasonal_days` string, by day-of-year slot. The chart is one
+// calendar year, so a season over the year end is two runs: one at each end of it.
+function seasonalSlotRuns(days) {
+  const runs = [];
+  if (typeof days !== 'string' || days.length !== 365) return runs;
+  for (let i = 0; i < 365; i++) {
+    const dir = days[i] === '+' ? 1 : days[i] === '-' ? -1 : 0;
+    const last = runs[runs.length - 1];
+    if (!dir) continue;
+    if (last && last.dir === dir && last.to === i - 1) last.to = i;
+    else runs.push({ dir, from: i, to: i });
+  }
+  return runs;
+}
+
+const SEASONAL_BAND_OPACITY = 0.14;   // faint enough that every curve keeps 3:1 on it, in both themes
+
 function renderSeasonalChart(cfg, history) {
   const body = document.getElementById('seasonalsBody');
   const title = document.getElementById('seasonalsChartTitle');
@@ -185,6 +202,17 @@ function renderSeasonalChart(cfg, history) {
     ['Jan', 0], ['Feb', 31], ['Mar', 59], ['Apr', 90], ['May', 120], ['Jun', 151],
     ['Jul', 181], ['Aug', 212], ['Sep', 243], ['Oct', 273], ['Nov', 304], ['Dec', 334],
   ];
+  // The seasons behind the curves: exactly the days the Seasonals signal reads bullish or bearish
+  // (the generator's `seasonal_days`, never derived here), a day being the slot around its point.
+  // The setup tokens, not bull / bear: "Black on White" paints those both black.
+  const row = Array.isArray(screenerData) ? screenerData.find(r => r && r.key === seasonalState.key) : null;
+  const seasons = seasonalSlotRuns(row && row.seasonal_days);
+  const seasonColor = dir => dir > 0 ? CHART_THEME.setupBull : CHART_THEME.setupBear;
+  const bands = seasons.map(s => {
+    const x1 = Math.max(padL, xAt(s.from - 0.5)), x2 = Math.min(W - padR, xAt(s.to + 0.5));
+    return `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${plotH}" fill="${seasonColor(s.dir)}" opacity="${SEASONAL_BAND_OPACITY}"/>`;
+  }).join('');
+
   let grid = '';
   months.forEach(([label, idx]) => {
     const x = xAt(idx);
@@ -214,20 +242,19 @@ function renderSeasonalChart(cfg, history) {
   }).join('');
 
   const today = currentSeasonalMarker();
-  let currentDateSvg = '';
+  let todayLine = '', currentDateSvg = '';
   if (today) {
     const x = xAt(today.dayIndex);
-    // Theme-aware: a near-black hairline vanished on the dark chart ground.
-    const markerDark = currentTheme() === 'dark';
-    const markerStroke = markerDark ? CHART_THEME.text : '#0f172a';
-    const markerOpacity = markerDark ? 0.55 : 0.28;
+    // In the amber of its own label, with longer dashes than the grey month grid it was lost among.
+    // Drawn under the curves; the light ground needs the deeper amber.
+    const markerStroke = currentTheme() === 'dark' ? '#fbbf24' : '#d97706';
+    todayLine = `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(H-padB+4).toFixed(1)}" stroke="${markerStroke}" stroke-width="1.6" stroke-dasharray="7,4"/>`;
     const label = 'Today';
     const title = `Today · ${today.label}`;
     const labelW = Math.max(42, svgTextWidth(label, 10, 600) + 12);
     const labelX = Math.max(padL, Math.min(W - padR - labelW, x - labelW / 2));
     const labelY = H - padB + 4;
     currentDateSvg = `<g class="seasonal-current-date"><title>${esc(title)}</title>
-      <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(H-padB).toFixed(1)}" stroke="${markerStroke}" stroke-width="1" stroke-dasharray="3,5" opacity="${markerOpacity}"/>
       <rect x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" width="${labelW.toFixed(1)}" height="15" rx="3" fill="#fde68a" stroke="#f59e0b" opacity="1"/>
       <text x="${(labelX + labelW / 2).toFixed(1)}" y="${(labelY + 11).toFixed(1)}" font-size="10" fill="#334155" font-family="Geist, system-ui, sans-serif" font-weight="600" text-anchor="middle">${esc(label)}</text>
     </g>`;
@@ -252,11 +279,16 @@ function renderSeasonalChart(cfg, history) {
     c => `${c.labelKey || c.key} (${c.data.startYear}-${c.data.endYear})`,
     c => `${c.labelKey || c.key}`,
   ];
-  const LEGEND_SWATCH = 24, LEGEND_GAP = 18;
-  let legendLabels = [];
+  const LEGEND_SWATCH = 24, LEGEND_GAP = 18, LEGEND_BOX = 16;
+  // The bands' entries give way first: "Bullish season" shortens with the first tier dropped.
+  const bandDirs = [1, -1].filter(dir => seasons.some(s => s.dir === dir));
+  let legendLabels = [], bandKeys = [];
   for (const tier of legendTiers) {
     legendLabels = curves.map(tier);
-    const total = legendLabels.reduce((sum, l) => sum + LEGEND_SWATCH + svgTextWidth(l, 10) + LEGEND_GAP, 0);
+    const suffix = tier === legendTiers[0] ? ' season' : '';
+    bandKeys = bandDirs.map(dir => ({ dir, label: (dir > 0 ? 'Bullish' : 'Bearish') + suffix }));
+    const total = legendLabels.reduce((sum, l) => sum + LEGEND_SWATCH + svgTextWidth(l, 10) + LEGEND_GAP, 0)
+      + bandKeys.reduce((sum, k) => sum + LEGEND_BOX + svgTextWidth(k.label, 10) + LEGEND_GAP, 0);
     if (total <= W - padL - padR) break;
   }
   let lx = padL;
@@ -267,6 +299,13 @@ function renderSeasonalChart(cfg, history) {
       <text x="${LEGEND_SWATCH}" y="3" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${esc(label)}</text>
     </g>`;
     lx += LEGEND_SWATCH + svgTextWidth(label, 10) + LEGEND_GAP;
+    return item;
+  }).join('') + bandKeys.map(k => {
+    const item = `<g transform="translate(${lx.toFixed(1)},${padT - 8})">
+      <rect x="0" y="-5" width="10" height="10" rx="2" fill="${seasonColor(k.dir)}" opacity="0.45"/>
+      <text x="${LEGEND_BOX}" y="3" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${k.label}</text>
+    </g>`;
+    lx += LEGEND_BOX + svgTextWidth(k.label, 10) + LEGEND_GAP;
     return item;
   }).join('');
 
@@ -286,13 +325,18 @@ function renderSeasonalChart(cfg, history) {
     return Number.isFinite(v) ? `${c.labelKey} ${v >= 100 ? '+' : ''}${(v - 100).toFixed(1)}%` : null;
   }).filter(Boolean) : [];
   const ariaSummary = `Average year of ${meta.display_name || cfg.display_name}, complete years ${firstYear} to ${lastYear}`
-    + (levelsToday.length ? `. At today's date: ${levelsToday.join(', ')}` : '');
+    + (levelsToday.length ? `. At today's date: ${levelsToday.join(', ')}` : '')
+    + (seasons.length ? `. Seasons: ${seasons.map(s => `${s.dir > 0 ? 'bullish' : 'bearish'} ${seasonalMonthDay(s.from)} to ${seasonalMonthDay(s.to)}`).join(', ')}` : '');
 
-  body.innerHTML = `<div class="seasonals-chart-wrap">
+  const pathHtml = seasonalPathHtml(row && row.seasonal_days,
+    curves.map(c => ({ label: c.labelKey, points: c.data.points })), localIsoDate());
+  body.innerHTML = `${pathHtml}<div class="seasonals-chart-wrap">
     <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="xMinYMin meet" role="img" aria-label="${esc(ariaSummary)}">
       <rect x="0" y="0" width="${W}" height="${H}" fill="${CHART_THEME.bg}" rx="7"/>
+      ${bands}
       ${grid}
       ${legend}
+      ${todayLine}
       ${paths}
       ${currentDateSvg}
     </svg>
@@ -427,7 +471,12 @@ async function renderSeasonalsPage(key = seasonalState.key || currentKey) {
   if (!meta) return;
   document.getElementById('seasonalsTitle').textContent = meta.display_name;
 
-  const catData = await loadCategory(meta.slug);
+  // screener.json carries the seasons the line above the chart starts from.
+  const [catData] = await Promise.all([
+    loadCategory(meta.slug),
+    typeof ensureScreenerData === 'function' ? ensureScreenerData() : null,
+  ]);
+  if (seasonalState.key !== key) return;   // another market was picked while this one loaded
   const cfg = catData && catData[key];
   if (!cfg) {
     if (body) body.innerHTML = '<div class="seasonals-empty">Seasonal data could not be loaded.</div>';
@@ -436,6 +485,108 @@ async function renderSeasonalsPage(key = seasonalState.key || currentKey) {
   const continuous = getContinuousContract(cfg);
   const history = continuous.seasonal_history || continuous.seasonalHistory || continuous.history || [];
   renderSeasonalChart(cfg, history);
+}
+
+// ── The way from a season to the average year's high ──
+// A bullish season can end months before its curves top out. This says how far: from the season
+// running now (or the next one) to the yearly high for a bullish season, the yearly low for a
+// bearish one, and which days in between carry no season. The seasons are the generator's
+// `seasonal_days`, the highs are read off the curves drawn above; nothing is derived twice.
+const SEASONAL_EXTREME_SPREAD_DAYS = 21;   // the curves name one yearly high when 3 of the 4 lie this close (the vote's window)
+const SEASONAL_EXTREME_AT_END_DAYS = 3;    // a high this close to the season's last day is the season's end
+
+function seasonalSlotDistance(a, b) {
+  const d = Math.abs(a - b) % 365;
+  return Math.min(d, 365 - d);
+}
+
+// The slot three of the four curves agree on: the middle one of the tightest three, or null.
+function seasonalCommonSlot(slots) {
+  let best = null;
+  for (let skip = 0; skip < slots.length; skip++) {
+    const three = slots.length > 3 ? slots.filter((_, i) => i !== skip) : slots;
+    three.forEach(mid => {
+      const reach = Math.max(...three.map(s => seasonalSlotDistance(s, mid)));
+      const width = Math.max(...three.flatMap(a => three.map(b => seasonalSlotDistance(a, b))));
+      if (width <= SEASONAL_EXTREME_SPREAD_DAYS && (!best || width < best.width || (width === best.width && reach < best.reach))) {
+        best = { slot: mid, width, reach };
+      }
+    });
+  }
+  return best ? best.slot : null;
+}
+
+function seasonalNextDateOfSlot(slot, fromIso) {
+  for (let i = 0, iso = fromIso; i < 367; i++, iso = isoAddDays(iso, 1)) {
+    if (dayOfYearNoLeap(iso) === slot) return iso;
+  }
+  return null;
+}
+
+// curves: [{ label, points[365] }]. Returns null when the market has no season to start from.
+function seasonalPathToExtreme(days, curves, todayIso) {
+  if (typeof days !== 'string' || days.length !== 365 || !curves || curves.length < 4) return null;
+  const season = seasonalWindowRuns(days, todayIso, isoAddDays(todayIso, 364))[0];
+  if (!season) return null;
+  const dir = season.dir;
+  const extremes = curves.map(c => {
+    let slot = 0;
+    c.points.forEach((v, i) => { if (dir > 0 ? v > c.points[slot] : v < c.points[slot]) slot = i; });
+    return { label: c.label, slot };
+  });
+  const out = { dir, start: season.realStart, end: season.realEnd, active: season.realStart <= todayIso, extremes };
+  const slot = seasonalCommonSlot(extremes.map(e => e.slot));
+  if (slot === null) return { ...out, kind: 'split' };
+  const date = seasonalNextDateOfSlot(slot, season.realStart);
+  if (date <= isoAddDays(season.realEnd, SEASONAL_EXTREME_AT_END_DAYS)) {
+    return { ...out, kind: date < isoAddDays(season.realEnd, -SEASONAL_EXTREME_AT_END_DAYS) ? 'inside' : 'end', slot, date };
+  }
+  // Past the turn of the year a curve goes on from its December level, not from 100. Unless three
+  // of the four really stand beyond the season's end there, the extreme is behind, not ahead.
+  const endSlot = dayOfYearNoLeap(season.realEnd) ?? 58;
+  const beyond = curves.filter(c => {
+    const at = c.points[slot] * (seasonalYear(date) > seasonalYear(season.realEnd) ? c.points[364] / 100 : 1);
+    return dir > 0 ? at > c.points[endSlot] : at < c.points[endSlot];
+  }).length;
+  if (beyond < 3) return { ...out, kind: 'behind', slot, date };
+  const between = { same: 0, against: 0, neutral: 0 };
+  for (let iso = isoAddDays(season.realEnd, 1); iso <= date; iso = isoAddDays(iso, 1)) {
+    const d = seasonalDayDir(days, iso);
+    between[d === 0 ? 'neutral' : d === dir ? 'same' : 'against']++;
+  }
+  return { ...out, kind: 'ahead', slot, date, between };
+}
+
+function seasonalPathHtml(days, curves, todayIso) {
+  if (typeof days !== 'string' || days.length !== 365 || curves.length < 4) return '';
+  if (!/[+-]/.test(days)) return '<div class="seasonal-path">No seasonal window in this market\u2019s average year.</div>';
+  const p = seasonalPathToExtreme(days, curves, todayIso);
+  if (!p) return '';
+  const L = seasonalWindowDateLabel;
+  const word = p.dir > 0 ? 'bullish' : 'bearish', other = p.dir > 0 ? 'bearish' : 'bullish';
+  const name = p.dir > 0 ? 'yearly high' : 'yearly low';
+  const season = p.active
+    ? `${p.dir > 0 ? 'Bullish' : 'Bearish'} season to ${L(p.end)}`
+    : `Next season: ${word}, ${L(p.start)} \u2013 ${L(p.end)}`;
+  const byCurve = p.extremes.map(e => `${e.label} ${seasonalMonthDay(e.slot)}`).join(' \u00b7 ');
+  const year = p.date && p.kind === 'ahead' && seasonalYear(p.date) !== seasonalYear(todayIso) ? `, ${seasonalYear(p.date)}` : '';
+  const head = p.kind === 'split' ? `No common ${name}` : `Y${name.slice(1)} ${L(p.date || todayIso)}${year}`;
+  let text;
+  if (p.kind === 'split') text = byCurve;
+  else if (p.kind === 'end') text = 'the season runs up to it, no neutral days in between';
+  else if (p.kind === 'inside') text = p.date < todayIso ? 'already passed in this season' : 'inside the season, no neutral days in between';
+  else if (p.kind === 'behind') text = 'lies before the season, not after it';
+  else {
+    const b = p.between, total = b.neutral + b.same + b.against;
+    const parts = [`${b.neutral} neutral`];
+    if (b.same) parts.push(`${b.same} ${word}`);
+    if (b.against) parts.push(`${b.against} ${other}`);
+    text = `${total} ${total === 1 ? 'day' : 'days'} after the season ends: ${parts.join(', ')}`;
+  }
+  return `<div class="seasonal-path" title="${esc(`Y${name.slice(1)} of each average year: ${byCurve}`)}">
+    <span class="seasonal-path-season ${p.dir > 0 ? 'bull' : 'bear'}">${esc(season)}</span>
+    <span><b>${esc(head)}</b> \u00b7 ${esc(text)}</span>
+  </div>`;
 }
 
 // ── Upcoming seasonal windows (board-wide timeline) ──

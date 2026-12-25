@@ -14,8 +14,13 @@ if [ "$DECLARED" != "$VERSION" ]; then
   exit 1
 fi
 
+# Nothing private goes into an installer: the source before the build, the frozen bundle
+# after it (packaging/release_check.py). A finding stops the script here, before a .dmg exists.
+python3 packaging/release_check.py source
+rm -f "dist/ChartHorizon-${VERSION}-macOS.dmg"
 python3 packaging/build_icons.py
 python3 -m PyInstaller packaging/charthorizon.spec --noconfirm --clean
+python3 packaging/release_check.py bundle dist/ChartHorizon.app
 APP="dist/ChartHorizon.app"
 DMG="dist/ChartHorizon-${VERSION}-macOS.dmg"
 STAGE="dist/dmg-stage"

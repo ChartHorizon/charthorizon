@@ -166,9 +166,9 @@ def _write_progress(**fields):
 # in front of.
 #
 # The acknowledgement is a FILE, deliberately not browser state: localStorage would ask
-# again after every cache clear and in every browser, and the content bot's headless
-# Chromium starts with an empty profile on every run, so it would meet the dialog before
-# every card it shoots. It lives in ff_data/ because that folder is gitignored (a dev run
+# again after every cache clear and in every browser, and a headless
+# browser starts with an empty profile on every run, so it would meet the dialog before
+# every card it exports. It lives in ff_data/ because that folder is gitignored (a dev run
 # must not offer the flag as a change) and sits inside DATA_ROOT, the only place a frozen
 # build may write.
 def risk_notice_payload():
@@ -543,8 +543,8 @@ def _latest_settled_eod_date(now_et=None):
 
 def settled_eod_payload(now_et=None):
     """`/api/settled-eod`: the session a card export has to reach. Card mode compares the
-    drawn series' last candle against it, and the Hedgers' Ledger asks before shooting at
-    all — the 2026-09-11 issue was shot at 17:27 ET and every card ended on Thursday."""
+    drawn series' last candle against it, and a script can ask before exporting at
+    all: at 17:27 ET on a Friday every card still ends on Thursday."""
     return {
         "settled_eod": _latest_settled_eod_date(now_et).isoformat(),
         "settle_ready_et": YFINANCE_EOD_READY_ET.strftime("%H:%M"),
@@ -1479,8 +1479,8 @@ class LocalServer(socketserver.ThreadingTCPServer):
 
 
 def serve(open_browser=True):
-    """Start the web server and open the browser (unless open_browser=False — for the
-    nightly content-bot run, which only needs the HTTP API headless)."""
+    """Start the web server and open the browser (unless open_browser=False — for a
+    headless run that only needs the HTTP API)."""
     global PORT
     PORT = free_port(PORT)
     url = f"http://127.0.0.1:{PORT}/{HTML_FILE}"
@@ -1506,7 +1506,7 @@ def serve(open_browser=True):
         _serve_with_mac_app(httpd, url)
         return
 
-    # Open the browser after a short delay (not in headless/bot mode).
+    # Open the browser after a short delay (not in headless mode).
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 

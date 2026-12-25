@@ -189,8 +189,8 @@ class PageRulesTests(unittest.TestCase):
     """The browser half. These read the source, as test_risk_notice does for its dialog."""
 
     def test_the_notice_never_runs_in_card_mode(self):
-        # The content bot shoots its PNGs through this page: a banner there would be on
-        # every card, and the bot's server would phone out on every run.
+        # Cards are exported through this page: a banner there would be on
+        # every card, and a headless export would phone out on every run.
         src = _read(os.path.join(APP, "web", "update.js"))
         body = src[src.index("async function ensureUpdateNotice"):]
         self.assertRegex(body[:400], r"if \(_isCardMode\(\)\) return;")

@@ -8,7 +8,7 @@
 //
 // chart.js calls renderChartDrawings(svg, coord) + bindChartDrawingInteractions(wrap,
 // coord, rerender) ONLY when opts.drawings is set (renderBigChart). So the Futures tab and
-// content-bot card-mode never show a drawing layer.
+// card mode never show a drawing layer.
 
 const DRAW_STORE_KEY = 'charthorizon.drawings.v1';
 // Default fib levels (the classic retracement set). Each shown level is { r: ratio, color?: hex };

@@ -8,8 +8,8 @@ short form of it ONCE, on the first launch of an installation.
 
 "Once per installation" is the part with a moving piece, and it is deliberately NOT
 browser state: localStorage would re-ask after every cache clear and on every browser, and
-the content bot's headless Chromium starts with an empty profile on every single run -- it
-would meet the dialog before every card it shoots. So the acknowledgement is a file in the
+a headless card export starts with an empty profile on every single run -- it
+would meet the dialog before every card. So the acknowledgement is a file in the
 writable data root, and the two endpoints below are the only way it is read or written.
 
 No network, no running app. Run from app/:
@@ -231,8 +231,8 @@ class ItReachesTheUserTests(unittest.TestCase):
         self.assertIn("RISK-NOTICE.txt", readme)
 
     def test_the_first_start_dialog_never_runs_in_card_mode(self):
-        # The bot's PNGs are shot through the same page. A dialog over them is a ruined
-        # card, and its Chromium profile is empty on every run, so it would be EVERY card.
+        # Cards are exported through the same page. A dialog over them is a ruined
+        # card, and a headless profile is empty on every run, so it would be EVERY card.
         js = _read(os.path.join(APP, "web", "disclaimer.js"))
         self.assertIn("card", js.lower())
         self.assertRegex(js, r"_isCardMode\(\)")

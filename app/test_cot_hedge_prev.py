@@ -1,9 +1,8 @@
 # ── test_cot_hedge_prev.py ── Stdlib-only tests for the "previous" hedging-program reading.
 # Run from app/:  python3 -m unittest test_cot_hedge_prev -v
 # The CFTC went semiweekly on 2026-12-16 (Monday positions out Wednesday, Wednesday positions
-# out Friday), and the Hedgers' Ledger went with it: one issue per release. `cot_hedge_prev` feeds
-# that Ledger's turns, so "previous" means ONE REPORT back, the report the previous issue read.
-# (For the single issue of 2026-12-19 it meant a week back, while the Ledger was still weekly.)
+# out Friday). `cot_hedge_prev` marks a turn against the release before it, so "previous" means ONE
+# REPORT back, not one week.
 
 import unittest
 

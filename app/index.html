@@ -10,8 +10,8 @@
 <link rel="preload" href="web/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2048%2048%22%20fill%3D%22none%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22chSunFav%22%20x1%3D%2224%22%20y1%3D%229%22%20x2%3D%2224%22%20y2%3D%2234%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fcd34d%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f97316%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Cline%20x1%3D%226%22%20y1%3D%2234%22%20x2%3D%2242%22%20y2%3D%2234%22%20stroke%3D%22%238896a8%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22/%3E%3Cpath%20d%3D%22M15%2034a9%209%200%200%201%2018%200%22%20stroke%3D%22url%28%23chSunFav%29%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22/%3E%3Cline%20x1%3D%2224%22%20y1%3D%2210%22%20x2%3D%2224%22%20y2%3D%2215%22%20stroke%3D%22url%28%23chSunFav%29%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22/%3E%3Cline%20x1%3D%2211.5%22%20y1%3D%2219%22%20x2%3D%2214.5%22%20y2%3D%2222%22%20stroke%3D%22url%28%23chSunFav%29%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22/%3E%3Cline%20x1%3D%2236.5%22%20y1%3D%2219%22%20x2%3D%2233.5%22%20y2%3D%2222%22%20stroke%3D%22url%28%23chSunFav%29%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22/%3E%3C/svg%3E">
 <script>
-/* Set the theme as early as possible (no flash). Card-mode (content bot) ALWAYS
-   runs dark -> the exported Telegram/X cards keep the dark design, independent of
+/* Set the theme as early as possible (no flash). Card-mode ALWAYS
+   runs dark -> the exported cards keep the dark design, independent of
    the user's setting. */
 (function(){try{
   if(new URLSearchParams(location.search).get('card')){document.documentElement.setAttribute('data-theme','dark');return;}
@@ -21,7 +21,7 @@
   document.documentElement.setAttribute('data-theme', dark?'dark':'light');
 }catch(e){document.documentElement.setAttribute('data-theme','light');}})();
 </script>
-<link rel="stylesheet" href="web/styles.css?v=73">
+<link rel="stylesheet" href="web/styles.css?v=75">
 </head>
 <body>
 <!-- First Tab stop: past the header and the 39-market sidebar into the open tab (skipToContent, core.js). -->
@@ -47,7 +47,7 @@
    splash says so and offers Reload — never an empty board. It stands down as soon as
    bootWarmup() marks itself started: from then on the splash has its own stall watchdog and
    "Open anyway" button, and must NOT be pulled out from under a warm-up still making progress.
-   Card-mode never sets html.booting, so the bot's page is never reloaded under it. */
+   Card-mode never sets html.booting, so a card export is never reloaded under it. */
 (function(){
   var RETRY_KEY='ch_boot_retry_at', RETRY_WINDOW_MS=120000, fired=false;
   function bootFailed(){
@@ -553,7 +553,7 @@
 <script src="web/indicators.js?v=4"></script>
 <script src="web/chart.js?v=64"></script>
 <script src="web/futures.js?v=15"></script>
-<script src="web/seasonals.js?v=13"></script>
+<script src="web/seasonals.js?v=16"></script>
 <script src="web/screener.js?v=40"></script>
 <script src="web/forex.js?v=15"></script>
 <script src="web/smt.js?v=19"></script>

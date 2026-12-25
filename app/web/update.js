@@ -2,8 +2,8 @@
 //
 // The question itself is asked by the LOCAL server (update_check.py, via /api/update-check),
 // never by this page: one place sends the one request, and it sends nothing about the user —
-// no version, no OS, no ID. The comparison happens on this machine. That is what keeps the
-// website's "your data never leaves your machine" true.
+// no version, no OS, no ID. The comparison happens on this machine. That is what keeps
+// "your data never leaves your machine" true.
 //
 // Nothing is asked until the user says so (operator decision 2026-11-08). The card has two
 // controls, each with its own hint:
@@ -12,8 +12,8 @@
 //   - "Check now" — one request, on the click. It does not switch the automatic check on.
 //
 // Rules:
-//   1. NEVER in card mode. The content bot shoots its PNGs through this page; a notice would
-//      be on every card. boot.js only calls in on the normal-dashboard branch; the guard below
+//   1. NEVER in card mode. Cards are exported through this page; a notice would
+//      be on every one. boot.js only calls in on the normal-dashboard branch; the guard below
 //      is the second lock on that door.
 //   2. Not over the splash: the notice waits for the board, like the risk notice does.
 //   3. The notice's close button hides THIS version for good (stored by the server, so it
