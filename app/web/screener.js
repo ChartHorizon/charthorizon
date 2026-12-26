@@ -938,8 +938,8 @@ function wkDrawChart(el) {
   if (liveReady) {
     // Real live candle from the still-forming bar's intraday OHLC (shared with chart.js);
     // falls back to a flat point when Yahoo omits open/high/low.
-    const pt = { date: lq.day, ...liveBarOHLC(lq), __live: true };
     const lb = bars[bars.length - 1];
+    const pt = { date: lq.day, ...liveBarOHLC(lq, lb), __live: true };
     bars = (lb && String(lb.date).slice(0, 10) === String(lq.day).slice(0, 10))
       ? bars.slice(0, -1).concat(pt) : bars.concat(pt);
   }

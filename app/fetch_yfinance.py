@@ -78,6 +78,7 @@ from local_first_merge import _merge_volume_series
 import yahoo_gateway
 import dead_symbols
 import contract_history_cache
+import hourly_bars
 
 __all__ = [
     'YahooFinanceClient',
@@ -314,6 +315,18 @@ class YahooFinanceClient:
             lambda: ticker.history(period=period, interval=interval),
             priority=yahoo_gateway.PRIORITY_BULK,
         )
+        if interval == "1d" and hourly_bars.needs_hours(symbol, hist):
+            # The hours are part of this answer: cut bars on their own would replace the whole
+            # ones already stored, so a declined request here declines the lot.
+            start = hourly_bars.request_start(symbol, contract_history_cache.eastern_now().date())
+            hours = yahoo_gateway.gateway().call(
+                lambda: ticker.history(start=start, interval="1h"),
+                priority=yahoo_gateway.PRIORITY_BULK,
+            )
+            if hours is None:
+                return None
+            if not hours.empty:
+                hist = hourly_bars.rebuild(symbol, hist, hours)
         if hist is not None:
             self._history_cache[cache_key] = hist
         return hist

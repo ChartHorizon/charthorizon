@@ -326,8 +326,8 @@ function smtInjectLivePoint(bars, key) {
   const out = bars.slice();
   // Real live candle from the still-forming bar's intraday OHLC (shared with chart.js);
   // falls back to a flat point when Yahoo omits open/high/low.
-  const pt = { date: lp.day, ...liveBarOHLC(lp), volume: null, __live: true };
   const last = out[out.length - 1];
+  const pt = { date: lp.day, ...liveBarOHLC(lp, last), volume: null, __live: true };
   if (last && String(last.date).slice(0, 10) === String(lp.day).slice(0, 10)) out[out.length - 1] = pt;
   else out.push(pt);
   return out;

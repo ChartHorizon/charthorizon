@@ -1969,11 +1969,18 @@ function bindChartCrosshair(wrap, cfg) {
 // omits falls back to the last price, then high/low are clamped so low <= open,close <= high:
 // a degenerate or missing-OHLC tick still paints a thin valid candle, never an inverted one.
 // Shared by the Futures, Macro Shift (smt.js) and Screener (screener.js) live overlays.
-function liveBarOHLC(lp) {
+// `settled` is the last settled bar. When the quote is dated on that very session, it only adds
+// to the bar: after the close it can carry no more than the session's last minutes.
+function liveBarOHLC(lp, settled) {
   const p = lp.price;
-  const o = Number.isFinite(lp.open) ? lp.open : p;
+  let o = Number.isFinite(lp.open) ? lp.open : p;
   let hi = Number.isFinite(lp.high) ? lp.high : p;
   let lo = Number.isFinite(lp.low) ? lp.low : p;
+  if (settled && String(settled.date).slice(0, 10) === String(lp.day).slice(0, 10)) {
+    o = settled.open;
+    hi = Math.max(hi, settled.high);
+    lo = Math.min(lo, settled.low);
+  }
   return { open: o, high: Math.max(hi, o, p), low: Math.min(lo, o, p), close: p };
 }
 
@@ -2014,7 +2021,7 @@ function injectLivePoint(bars, symbol, history, interval = chartState.interval) 
   if (tail && tail.__lastTrade && String(tail.date).slice(0, 10) === String(lp.day).slice(0, 10)) return bars;
 
   const out = bars.slice();
-  const c = liveBarOHLC(lp);       // real candle: {open, high, low, close}, missing legs filled
+  const c = liveBarOHLC(lp, tail);       // real candle: {open, high, low, close}, missing legs filled
   const p = c.close;
   const last = out[out.length - 1];
 

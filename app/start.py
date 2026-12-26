@@ -29,6 +29,7 @@ import webbrowser
 import app_version
 import atomic_replace
 import contract_history_cache
+import hourly_bars
 import live_cache
 import packaging_fingerprint
 import update_check
@@ -792,6 +793,17 @@ def _history_rows(symbol, period, priority=yahoo_gateway.PRIORITY_INTERACTIVE):
     rows = []
     if hist is None or hist.empty:
         return rows
+    if hourly_bars.needs_hours(symbol, hist):
+        # Without its hours this is no answer: an empty one is not kept, so the next click asks
+        # again, while cut bars would stand until the next settle.
+        since = hourly_bars.request_start(symbol, _eastern_now().date())
+        hours = yahoo_gateway.gateway().call(
+            lambda: ticker.history(start=since, interval="1h"),
+            priority=priority, default=None)
+        if hours is None:
+            return rows
+        if not hours.empty:
+            hist = hourly_bars.rebuild(symbol, hist, hours)
 
     for idx, row in hist.iterrows():
         o, h, l, c = row["Open"], row["High"], row["Low"], row["Close"]
@@ -896,9 +908,6 @@ def _serve_history(symbol, period, priority, fetch_rows,
     return payload
 
 
-# Yahoo serves hourly bars for the last 730 days only, and refuses a request that starts on the
-# very edge of that window outright instead of cutting it.
-LAST_TRADE_LOOKBACK_DAYS = 728
 # The CME session ends at 17:00 New York; from then on a bar belongs to the next session.
 LAST_TRADE_SESSION_END_HOUR = 17
 
@@ -914,7 +923,7 @@ def _last_trade_rows(symbol, priority=yahoo_gateway.PRIORITY_INTERACTIVE):
 
     session = yahoo_gateway.gateway().session()
     ticker = yf.Ticker(symbol, session=session) if session is not None else yf.Ticker(symbol)
-    since = (_eastern_now().date() - timedelta(days=LAST_TRADE_LOOKBACK_DAYS)).isoformat()
+    since = (_eastern_now().date() - timedelta(days=hourly_bars.LOOKBACK_DAYS)).isoformat()
     hist = yahoo_gateway.gateway().call(
         lambda: ticker.history(start=since, interval="1h"),
         priority=priority, default=None)
