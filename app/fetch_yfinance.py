@@ -41,8 +41,10 @@ except ImportError:
 
 # ---- cross-module dependencies (from the lower layers) ----
 from market_config import (
+    SPREAD_LEAD_IN_DAYS,
     SPREAD_MAX_GAP_DAYS,
     SPREAD_ROLL_CONFIRM_DAYS,
+    SPREAD_SERIAL_ROLL_DAYS,
     SPREAD_SPIKE_REVERT_PCT,
     YF_CONTRACT_LOOKAHEAD,
     YF_LIQUID_ACTIVE_DAYS_AFTER_EXPIRY,
@@ -98,6 +100,8 @@ __all__ = [
     '_trailing_same_pair_spread',
     '_yf_client',
     'build_calendar_spread_series',
+    'merge_spread_rolls',
+    'build_spread_lead_in',
     'build_continuous_contract',
     'fetch_chart_history',
     'fetch_price_chart_history',
@@ -918,7 +922,32 @@ def _trailing_contiguous_spread(rows, max_gap_days=SPREAD_MAX_GAP_DAYS):
     return rows[start:]
 
 
-def _stabilised_front_chain(day_leads, confirm_days=SPREAD_ROLL_CONFIRM_DAYS):
+def _front_proof(contracts, first_day_by_symbol):
+    """-> proven(chain_index, day): is that month KNOWN to be the front if it led on that day?
+
+    Yahoo purges a month within days of its expiry, and from then on the volume lead of an
+    older session is picked among the survivors: the S&P's March contract, which took over on
+    2026-12-14, read as the front from September 21 on once December was gone (180 days, the
+    activity window). So a lead counts as known only when every month listed before it had
+    expired by that day or is in this run's data for it.
+
+    `contracts` is the scanned chain in order, `first_day_by_symbol` the first day each contract
+    has rows for (absent = Yahoo served nothing). A month older than the chain's first one was
+    never asked for, so nothing up to that one's expiry is provable.
+    """
+    chain = [(c.get("chain_index"), str(c.get("expiry") or ""),
+              first_day_by_symbol.get(c.get("contract_symbol"))) for c in contracts or []]
+    begins = chain[0][1] if chain else ""
+
+    def proven(chain_index, day):
+        if chain_index is None or not begins or day <= begins:
+            return False
+        return all((expiry and expiry < day) or (first and first <= day)
+                   for index, expiry, first in chain if index < chain_index)
+    return proven
+
+
+def _stabilised_front_chain(day_leads, confirm_days=SPREAD_ROLL_CONFIRM_DAYS, proven=None):
     """Turn the raw per-day volume lead into a front that rolls once, forward only.
 
     Mid-roll the two nearest months trade almost equally, and the lead flips back and
@@ -932,9 +961,17 @@ def _stabilised_front_chain(day_leads, confirm_days=SPREAD_ROLL_CONFIRM_DAYS):
     A lone forward print therefore costs nothing, where a plain ratchet would have
     latched onto brent's stray 2026-08-05 X26 print and held it for the next eight
     sessions in which V26 was clearly the traded month.
+
+    One-way holds for real rolls only. A lead read while a nearer month was missing (`proven`,
+    see _front_proof) is no roll, so the front starts afresh on the first day that can be known.
+    Until 2026-12-26 it did not: with WTI's expired months purged, March led February on some
+    autumn sessions, and the front stayed on March while February traded twice its volume.
     """
-    out, current = {}, None
+    out, current, known = {}, None, False
     for i, (day, lead) in enumerate(day_leads):
+        was_known, known = known, proven is None or proven(lead, day)
+        if known and not was_known:
+            current = None
         if current is None:
             current = lead
         elif lead > current:
@@ -976,8 +1013,199 @@ def _trailing_same_pair_spread(rows):
     return rows[start:]
 
 
-def build_calendar_spread_series(candidates_by_date, deferred_by_date=None, settled_by_date=None):
-    """Front-minus-next calendar spread per day (negative = contango).
+def build_calendar_spread_series(candidates_by_date, deferred_by_date=None, settled_by_date=None,
+                                 proven=None):
+    """The calendar spread of the pair trading today: `_all_pair_spread_rows` cut to ONE pair
+    (see `_trailing_same_pair_spread`), then to the most recent contiguous block within it,
+    since even a single pair comes out gappy once Yahoo stops serving one of its legs on
+    individual days."""
+    return _current_pair_spread(
+        _all_pair_spread_rows(candidates_by_date, deferred_by_date, settled_by_date, proven))
+
+
+def _current_pair_spread(rows):
+    return _trailing_contiguous_spread(_trailing_same_pair_spread(rows))[-YF_TOTAL_VOLUME_MAX_POINTS:]
+
+
+def build_spread_lead_in(series, rows_by_symbol):
+    """The spread of the pair in `series` on the sessions BEFORE its first row, as
+    [{date, spread, front_contract, next_contract}].
+
+    The series starts over at every roll, so the pane had one point the day after. Both legs
+    were listed long before that, and a refresh loads their whole history anyway: this is the
+    same pair read back over at most SPREAD_LEAD_IN_DAYS, never an earlier pair, and only as
+    far as the days are unbroken.
+
+    It is handed out beside the series, never inside it. The screener, the 3/3 log and card
+    mode read a row of `calendar_spread_series` as "the front pair of that day", which this pair
+    was not yet. `rows_by_symbol` is {contract symbol: its raw daily rows}.
+    """
+    if not series:
+        return []
+    front, nxt = _spread_pair(series[-1])
+    first_day, last_day = str(series[0]["date"]), _coerce_iso_date(series[-1]["date"])
+    since = (last_day - timedelta(days=SPREAD_LEAD_IN_DAYS)).isoformat()
+
+    def closes(symbol):
+        out = {}
+        for raw in rows_by_symbol.get(symbol) or []:
+            # A settled, untraded bar counts: the settlement is that day's real price. 0 is not.
+            row = _clean_contract_history_row(raw)
+            if row and row["close"] > 0 and since <= row["date"] < first_day:
+                out[row["date"]] = row["close"]
+        return out
+
+    front_closes, next_closes = closes(front), closes(nxt)
+    rows = [{"date": day, "spread": round(front_closes[day] - next_closes[day], 6),
+             "front_contract": front, "next_contract": nxt, "front_close": front_closes[day]}
+            for day in sorted(front_closes.keys() & next_closes.keys())]
+    rows = _drop_spread_spike_reverts(rows)
+    rows = _trailing_contiguous_spread(rows + [series[0]])[:-1]
+    return [{k: r[k] for k in ("date", "spread", "front_contract", "next_contract")} for r in rows]
+
+
+def provable_spread_rows(rows, contracts, proven):
+    """The rows the archive may keep: the front is known to have led that day (`proven`, see
+    _front_proof) and the next month is the one listed right after it.
+
+    The pane shows one pair and does not mind a day it cannot prove; an archive would keep the
+    wrong pair for good. The second half matters as much as the first: with the euro's June,
+    September and December months purged, March 2026 was paired with March 2027.
+    """
+    position = {c.get("contract_symbol"): i for i, c in enumerate(contracts or [])}
+    out = []
+    for r in rows or []:
+        front, nxt = position.get(r["front_contract"]), position.get(r["next_contract"])
+        if front is None or nxt != front + 1:
+            continue
+        if proven(contracts[front].get("chain_index"), r["date"]):
+            out.append({k: r[k] for k in ("date", "spread", "front_contract", "next_contract")})
+    return out
+
+
+def spread_roll_day(front, contracts, rows_by_symbol, continuous_rows):
+    """The first session on which `front` led for good (volume, held for SPREAD_ROLL_CONFIRM_DAYS),
+    as "YYYY-MM-DD", or None when that day cannot be known.
+
+    While the old month is on file its own volume answers it. Yahoo purges it within days of the
+    expiry, and then the native `=F` series (`continuous_rows`) stands in: it settles on the nearest
+    month and carries that month's volume until it expires. Checked on 2026-12-26 against the 19
+    markets whose old month could still be read: the same day on every one.
+
+    Two limits, both ending in None rather than in a guess:
+      * `=F` speaks for the NEAREST month only. Any other month before `front` has to be on file.
+      * Some `=F` series also walk through months this market's chain does not list (the
+        currencies' and metals' monthly contracts). Theirs counts only in the
+        SPREAD_SERIAL_ROLL_DAYS before the old month expires, when it is the nearest one for sure.
+    The roll must also be seen happening: a month already ahead on the first known day took over
+    earlier.
+    """
+    def by_day(rows):
+        out = {}
+        for raw in rows or []:
+            row = _clean_contract_history_row(raw)
+            if row and row["close"] > 0:
+                out[row["date"]] = row
+        return out
+
+    position = next((i for i, c in enumerate(contracts) if c.get("contract_symbol") == front), None)
+    if not position or any(not c.get("expiry") for c in contracts[:position + 1]):
+        return None
+    months = [(str(c["expiry"]), by_day(rows_by_symbol.get(c.get("contract_symbol"))))
+              for c in contracts[:position + 1]]
+    lead, continuous = months[position][1], by_day(continuous_rows)
+
+    def nearest(day):
+        return next(((expiry, rows) for expiry, rows in months if expiry >= day), (None, {}))
+
+    judged = [(nearest(day)[1][day]["close"], bar["close"])
+              for day, bar in continuous.items() if day in nearest(day)[1]]
+    # Two listed months a month apart leave no room for an unlisted one between them.
+    monthly = (_coerce_iso_date(months[position][0]) - _coerce_iso_date(months[position - 1][0])).days <= 35
+    follows_chain = monthly or (bool(judged) and sum(a == b for a, b in judged) >= 0.8 * len(judged))
+
+    def in_span(rows, day):
+        return bool(rows) and min(rows) <= day <= max(rows)
+
+    def leads(day):
+        """True / False, or None when the day cannot be judged."""
+        if day <= months[0][0]:
+            return None                       # older months were never asked for
+        nearer = [(expiry, rows) for expiry, rows in months[:position] if expiry >= day]
+        volume = lead[day]["volume"]
+        for n, (expiry, rows) in enumerate(nearer):
+            if day in rows:
+                ahead = volume > rows[day]["volume"]
+            elif n == 0 and day in continuous and (
+                    follows_chain or (_coerce_iso_date(expiry) - _coerce_iso_date(day)).days <= SPREAD_SERIAL_ROLL_DAYS):
+                # Equal = the expiring month's last bar, which already carries the new one's volume.
+                ahead = 0 < volume >= continuous[day]["volume"]
+            else:
+                return None
+            if not ahead:
+                return False
+        return True
+
+    # A session one of the months simply has no bar for says nothing either way.
+    days = [day for day in sorted(lead) if not any(
+        expiry >= day and in_span(rows, day) and day not in rows for expiry, rows in months[:position])]
+    verdicts = [leads(day) for day in days]
+    known = len(days)
+    while known and verdicts[known - 1] is not None:
+        known -= 1
+    for i in range(known, len(days)):
+        window = verdicts[i:i + SPREAD_ROLL_CONFIRM_DAYS]
+        if len(window) == SPREAD_ROLL_CONFIRM_DAYS and all(window):
+            return days[i] if not all(verdicts[known:i]) else None
+    return None
+
+
+def spread_rolls(front, contracts, rows_by_symbol, continuous_rows):
+    """[{date, front_contract}] of every roll up to `front` that can still be known, oldest first.
+
+    Walks back from the current front. A month the next front had already overtaken by the day it
+    passed its predecessors never was the front and is left out. The first unknown day ends the
+    walk: with it, whether an earlier month led at all is a guess.
+    """
+    symbols = [c.get("contract_symbol") for c in contracts]
+    rolls = []
+    for symbol in reversed(symbols[:symbols.index(front) + 1] if front in symbols else []):
+        day = spread_roll_day(symbol, contracts, rows_by_symbol, continuous_rows)
+        if day is None:
+            break
+        if not rolls or day < rolls[0]["date"]:
+            rolls.insert(0, {"date": day, "front_contract": symbol})
+    return rolls
+
+
+def merge_spread_rolls(fresh, stored, front):
+    """The stored rolls plus this run's, up to the current front, oldest first.
+
+    A known roll is kept for good: Yahoo purges the old month, and a later run can no longer tell,
+    or sees only the end of a roll that went back and forth. So the earlier answer stands too.
+    Without a front (no spread, or a series stored before it named its pair) there is no list.
+    """
+    if not front:
+        return []
+
+    def month(symbol):
+        return symbol[-2:], symbol[-3]        # ZCH27 -> ("27", "H"); the month codes are alphabetical
+
+    days = {}
+    for roll in list(stored or []) + list(fresh or []):
+        symbol = roll["front_contract"]
+        if month(symbol) <= month(front):
+            days[symbol] = min(roll["date"], days.get(symbol, roll["date"]))
+    rolls = []
+    for symbol in sorted(days, key=month, reverse=True):
+        if not rolls or days[symbol] < rolls[0]["date"]:
+            rolls.insert(0, {"date": days[symbol], "front_contract": symbol})
+    return rolls
+
+
+def _all_pair_spread_rows(candidates_by_date, deferred_by_date=None, settled_by_date=None,
+                          proven=None):
+    """Front-minus-next calendar spread per day (negative = contango), across every roll.
 
     Front = the LEAD contract that day — the one carrying the most reported volume —
     next = the nearest expiry strictly after the front. Spread = front_close - next_close.
@@ -1014,8 +1242,7 @@ def build_calendar_spread_series(candidates_by_date, deferred_by_date=None, sett
     goes missing. `legs` is expiry-sorted, so ties in volume break toward the nearer
     expiry, and a spurious far-month volume print can at worst cost that one day, never
     strand the series on a far contract. Real settled closes only (no synthetic fill); a
-    spike-revert pass drops single bad prints and a trailing-contiguity pass keeps the
-    most recent gap-free run.
+    spike-revert pass drops single bad prints.
     """
     rows = []
     deferred_by_date = deferred_by_date or {}
@@ -1051,7 +1278,7 @@ def build_calendar_spread_series(candidates_by_date, deferred_by_date=None, sett
             continue
         legs_by_day[day] = legs
         day_leads.append((day, chain))
-    front_by_day = _stabilised_front_chain(day_leads)
+    front_by_day = _stabilised_front_chain(day_leads, proven=proven)
 
     for day, _raw_lead in day_leads:
         legs = legs_by_day[day]
@@ -1095,12 +1322,7 @@ def build_calendar_spread_series(candidates_by_date, deferred_by_date=None, sett
             "next_close": round(float(nxt["close"]), 6),
             "source": "yfinance_liquid_contracts",
         })
-    rows = _drop_spread_spike_reverts(rows)
-    # ONE pair only — the one trading today (see `_trailing_same_pair_spread`); then the
-    # most recent contiguous block within it, since even a single pair comes out gappy
-    # once Yahoo stops serving one of its legs on individual days.
-    rows = _trailing_same_pair_spread(rows)
-    return _trailing_contiguous_spread(rows)[-YF_TOTAL_VOLUME_MAX_POINTS:]
+    return _drop_spread_spike_reverts(rows)
 
 
 def fetch_yfinance_liquid_continuous_history(
@@ -1116,9 +1338,15 @@ def fetch_yfinance_liquid_continuous_history(
     with the highest reported volume. That avoids front-month charts staying in
     a stale/illiquid contract until expiry and removes many spotty gaps that
     appear in the generic Yahoo continuous symbols.
+
+    Returns (history, total volume, calendar spread, spread extras). The extras are
+    {"archive": proven days of every pair (provable_spread_rows),
+     "lead_in": the current pair before it became front/next (build_spread_lead_in),
+     "rolls": the days a new month took the volume lead, as far as they are known (spread_rolls)}.
     """
+    no_extras = {"archive": [], "lead_in": [], "rolls": []}
     if yf is None:
-        return fallback_history or [], [], []
+        return fallback_history or [], [], [], no_extras
     # Index-proxy markets (USD Index): keep the price chart on the Yahoo cash/index
     # series (the ICE futures continuous DX=F is delisted) and skip the volume-led
     # overlay + summed-contract volume pane. The real ICE single contracts ARE still
@@ -1133,8 +1361,9 @@ def fetch_yfinance_liquid_continuous_history(
         max_contracts=count,
     )
     if not candidates:
-        return fallback_history or [], [], []
+        return fallback_history or [], [], [], no_extras
 
+    rows_by_symbol = {}      # {contract symbol: its rows as served}; for the spread extras
     candidates_by_date = {}
     deferred_by_date = {}    # not-yet-active months; next-leg pool for the calendar spread
     settled_by_date = {}     # {day: {chain_index: row}}: settled but untraded; next leg only
@@ -1168,6 +1397,8 @@ def fetch_yfinance_liquid_continuous_history(
         # exactly the conservative trade dead_symbols.py's own header asks for.
         if not yahoo_gateway.gateway().cooldown_active():
             _note_contract_result(contract, rows)
+        if rows:
+            rows_by_symbol[contract.get("contract_symbol")] = rows
         found_tradable = False
         for row in rows:
             clean = _clean_contract_history_row(row)
@@ -1240,12 +1471,22 @@ def fetch_yfinance_liquid_continuous_history(
     # Calendar spread (front-next): front = the lead (highest-volume) contract, next =
     # the nearest expiry after it — see the helper. Computed whenever a lead month and a
     # following month exist.
-    calendar_spread_series = build_calendar_spread_series(candidates_by_date, deferred_by_date, settled_by_date)
+    proven = _front_proof(candidates, {
+        sym: min(str(r.get("date") or "")[:10] for r in rows) for sym, rows in rows_by_symbol.items()})
+    spread_rows = _all_pair_spread_rows(candidates_by_date, deferred_by_date, settled_by_date, proven)
+    calendar_spread_series = _current_pair_spread(spread_rows)
+    spread_extras = {
+        "archive": provable_spread_rows(spread_rows, candidates, proven),
+        "lead_in": build_spread_lead_in(calendar_spread_series, rows_by_symbol),
+        # An index proxy's price series is the cash index and says nothing about any month.
+        "rolls": spread_rolls(calendar_spread_series[-1]["front_contract"], candidates, rows_by_symbol,
+                              [] if is_index_proxy else fallback_history) if calendar_spread_series else [],
+    }
 
     if is_index_proxy:
         # Price stays the cash/index proxy (raw fallback); no stitched continuous and
         # no summed-contract volume pane — only the calendar spread is added.
-        return fallback_history or [], [], calendar_spread_series
+        return fallback_history or [], [], calendar_spread_series, spread_extras
 
     # Native Yahoo front-month continuous (=F) only. The manipulated volume-led
     # overlay was removed: Yahoo's front-month series is the reliable source, and
@@ -1268,7 +1509,7 @@ def fetch_yfinance_liquid_continuous_history(
         contract_total_volume,
         fallback_history=fallback_history,
     )
-    return history, total_volume, calendar_spread_series
+    return history, total_volume, calendar_spread_series, spread_extras
 
 
 def build_continuous_contract(cfg, yf_symbol, history, total_volume_series=None):

@@ -506,8 +506,8 @@ class SettleEdgeTest(_FrontsBase):
         self.assertNotIn("2026-09-10", [r["date"] for r in payload["history"]])
 
     def test_holiday_bar_never_extends_past_the_stamp(self):
-        # Yahoo printed a Labor Day bar; the generator's clock does not skip holidays and
-        # keeps it, the server's cutoff is Friday. The file ends where its stamp says.
+        # Yahoo printed a Labor Day bar. It is no session, so the settle is still Friday's and
+        # the file ends there.
         self._at(datetime(2026, 9, 7, 18, 0, tzinfo=ET))
         self._seed("CLV26.NYM", _frame_to(date(2026, 9, 7), days=300, freq="B", volume=50000))
         self.assertTrue(cd._write_contract_history("CLV26.NYM", now_et=self.now))
@@ -743,6 +743,57 @@ class FirstPassBoardTest(_FirstPassBase):
                 self.assertFalse([r for r in rows if r.get("source") == "previous_local_store"])
             self.assertEqual(cc["data_quality"]["price"]["used"], "fresh_api")
             self.assertEqual(cc["data_quality"]["seasonal"]["used"], "fresh_api")
+
+    def test_spread_archive_and_lead_in_come_from_the_complete_run(self):
+        import eod_store
+        first = self.first_pass_dataset()
+        full = self.complete_dataset(first)
+        for k, entry in full.items():
+            pair = {f: entry["calendar_spread_series"][0][f] for f in ("front_contract", "next_contract")}
+            entry["calendar_spread_lead_in"] = [dict(pair, date="2026-01-05", spread=-0.3)]
+            entry["calendar_spread_rolls"] = [{"date": "2026-01-06", "front_contract": pair["front_contract"]}]
+            entry["spread_history"] = [
+                {"date": "2026-01-05", "spread": -0.7, "front_contract": "OLD", "next_contract": "NEW"},
+                {"date": "2999-01-01", "spread": 9.0, "front_contract": "OLD", "next_contract": "NEW"}]
+        self.generate(first, first_pass=True)
+        with mock.patch.object(cd, "_board_settled_eod_date", lambda dataset: self.cutoff):
+            self.generate(full)
+        written = self.written()
+        with eod_store.connect(os.path.join("ff_data", "charthorizon.db")) as conn:
+            for k in KEYS:
+                self.assertEqual(written[k]["calendar_spread_lead_in"], full[k]["calendar_spread_lead_in"])
+                self.assertNotIn("spread_history", written[k])          # archive only
+                # Nothing past the settled session, like every other series.
+                self.assertEqual([r["date"] for r in eod_store.read_spread_history(conn, k)], ["2026-01-05"])
+
+        # A run without a usable spread keeps the stored series, and its lead-in with it.
+        empty = copy.deepcopy(full)
+        for entry in empty.values():
+            entry.update({"calendar_spread_series": [], "calendar_spread_lead_in": [], "spread_history": [],
+                          "calendar_spread_rolls": []})
+        self.generate(empty)
+        for k in KEYS:
+            self.assertEqual(self.written()[k]["calendar_spread_lead_in"], full[k]["calendar_spread_lead_in"])
+            self.assertEqual(self.written()[k]["calendar_spread_rolls"], full[k]["calendar_spread_rolls"])
+
+        # The roll days outlive the old months: a run that can no longer tell keeps the stored ones,
+        # and the next roll is added behind them.
+        later = copy.deepcopy(full)
+        for entry in later.values():
+            entry["calendar_spread_rolls"] = []
+        self.generate(later)
+        for k in KEYS:
+            self.assertEqual(self.written()[k]["calendar_spread_rolls"], full[k]["calendar_spread_rolls"])
+        rolled = {}
+        for k in KEYS:
+            front = full[k]["calendar_spread_rolls"][0]["front_contract"]
+            rolled[k] = {"date": "2026-01-09", "front_contract": front[:-2] + "99"}
+            later[k]["calendar_spread_rolls"] = [rolled[k]]
+            later[k]["calendar_spread_series"] = [
+                dict(r, front_contract=rolled[k]["front_contract"]) for r in later[k]["calendar_spread_series"]]
+        self.generate(later)
+        for k in KEYS:
+            self.assertEqual(self.written()[k]["calendar_spread_rolls"], full[k]["calendar_spread_rolls"] + [rolled[k]])
 
     def test_first_pass_over_stored_payload_keeps_stored_spread_and_quotes(self):
         # An older install after a crash: complete category files, a truncated config.js.

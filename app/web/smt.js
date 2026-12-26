@@ -946,24 +946,10 @@ async function shareSmtCharts() {
   setSmtBtnStatus('smtShareBtn', 'Downloaded', 'Share');
 }
 
-// X attaches no image via URL, so copy the PNG to the clipboard and the user pastes it
-// into the post with Cmd/Ctrl+V. Open the FULL composer (`/compose/post`), NOT the web
-// intent (`/intent/post`): the intent dialog accepts no media at all, so it silently
-// swallowed the paste and posted text only. Same `?text=` prefill on both routes.
-// The write must be ISSUED inside the click gesture — Safari/WebKit rejects a write made
-// after `await` — so hand ClipboardItem a Promise<Blob> instead of awaiting the blob
-// first (Chrome/Firefox accept this too).
-async function shareSmtToX() {
-  const text = `${smtExportContext().name} · ChartHorizon`;
-  const composeUrl = `https://x.com/compose/post?text=${encodeURIComponent(text)}`;
-  let copied = false;
-  if (navigator.clipboard && window.ClipboardItem) {
-    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': smtPngBlob() })]); copied = true; }
-    catch (e) {}
-  }
-  const win = window.open(composeUrl, '_blank');
-  if (!win) { setSmtBtnStatus('smtXBtn', 'Allow popups', ''); return; }
-  setSmtBtnStatus('smtXBtn', copied ? 'Copied · paste in X' : 'Opened X', '');
+// The rules for X (clipboard, dialog first, which composer) are sharePngToX's, in chart.js.
+function shareSmtToX() {
+  return sharePngToX(smtPngBlob(), smtExportContext().name, smtExportName(),
+    () => setSmtBtnStatus('smtXBtn', 'Allow popups', ''));
 }
 
 // ── Cross-asset correlation calculator (Tools tab): Pearson correlation of daily

@@ -15,7 +15,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 import commodity_dashboard as cd
@@ -61,6 +61,17 @@ class LatestSettledEodTest(unittest.TestCase):
         self.assertEqual(start._latest_settled_eod_date(_et(2026, 9, 7, 18, 0)), date(2026, 9, 4))
         self.assertEqual(start._latest_settled_eod_date(_et(2026, 9, 8, 9, 0)), date(2026, 9, 4))
 
+    def test_the_generator_and_the_server_name_the_same_settle(self):
+        # Two rules once: the generator's skipped weekends only, so from the settle hour of a
+        # holiday to the next one it named a session that never was.
+        now = _et(2026, 1, 1, 10, 0)
+        while now.year < 2028:
+            for hour in (10, 18):
+                at = now.replace(hour=hour)
+                self.assertEqual(series_utils._latest_settled_eod_date(at),
+                                 start._latest_settled_eod_date(at), at)
+            now += timedelta(days=1)
+
     def test_the_endpoint_payload_names_the_date_and_the_rule(self):
         payload = start.settled_eod_payload(_et(2026, 9, 11, 17, 27))
         self.assertEqual(payload["settled_eod"], "2026-09-10")
@@ -76,6 +87,22 @@ def _sessions_until(last_day, count, volume):
                         "close": 1.0, "volume": volume})
         d = date.fromordinal(d.toordinal() - 1)
     return out[::-1]
+
+
+class NewYearOnASaturdayTest(unittest.TestCase):
+    """The exchanges do not make up for a New Year's Day on a Saturday: the Friday before is a
+    regular session (they traded on 2010-12-31 and 2021-12-31, and 2027-12-31 is the next)."""
+
+    def test_the_friday_before_settles(self):
+        for year in (2021, 2027):
+            with self.subTest(year=year):
+                self.assertEqual(start._latest_settled_eod_date(_et(year, 12, 31, 18, 0)),
+                                 date(year, 12, 31))
+
+    def test_the_other_new_years_stay_holidays(self):
+        self.assertFalse(cd._is_business_day(date(2027, 1, 1)))    # a Friday
+        self.assertFalse(cd._is_business_day(date(2023, 1, 2)))    # Sunday, made up for on Monday
+        self.assertFalse(cd._is_business_day(date(2027, 12, 24)))  # Christmas on a Saturday is
 
 
 class UnsettledTailTest(unittest.TestCase):
@@ -108,6 +135,27 @@ class UnsettledTailTest(unittest.TestCase):
                      "close": 1.0, "volume": 200000})
         kept = series_utils._drop_unsettled_tail(rows, _et(2026, 12, 21, 9, 0))
         self.assertEqual(kept[-1]["date"], "2026-12-18")
+
+
+class HolidayBarTest(unittest.TestCase):
+    """Bitcoin and ether trade through Christmas Day, and Yahoo prints a daily bar for it. It is
+    no settled session, so it waits for the next one: taken at once, it counted as a session of
+    volume lead and rolled ether's front month over the weekend of 2026-12-25."""
+
+    def _with_christmas(self):
+        rows = _sessions_until("2026-12-24", 20, 10000)
+        rows.append({"date": "2026-12-25", "open": 1.0, "high": 1.0, "low": 1.0,
+                     "close": 1.0, "volume": 10000})
+        return rows
+
+    def test_it_is_held_back_over_the_holiday_weekend(self):
+        for now in (_et(2026, 12, 25, 18, 0), _et(2026, 12, 26, 11, 0), _et(2026, 12, 28, 10, 0)):
+            kept = series_utils._drop_unsettled_tail(self._with_christmas(), now)
+            self.assertEqual(kept[-1]["date"], "2026-12-24", now)
+
+    def test_it_comes_in_with_the_next_settle(self):
+        kept = series_utils._drop_unsettled_tail(self._with_christmas(), _et(2026, 12, 28, 18, 0))
+        self.assertEqual(kept[-1]["date"], "2026-12-25")
 
 
 class ContractHistoryFreshnessTest(unittest.TestCase):

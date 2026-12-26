@@ -101,10 +101,9 @@ function renderBigChartTfBar() {
   restoreFocus();
 }
 
-// The Panes control (Charts tab): the same boxes as on Futures (panesMenuHtml in chart.js), here
-// always behind its button, because this row also carries contract, close, interval and indicators.
+// The pane boxes (Charts tab): the same row as on Futures (.panes-row), under the other controls.
 // OI and COT are CFTC report data (twice a week), so those are disabled (greyed) outside
-// Daily/Weekly. COT Hedging re-scales the COT pane to a trailing window of 6 months or a year. The
+// Daily/Weekly. COT Hedging reads every COT bar against the 6 months or the year up to its report. The
 // active window IS the current range, so no extra state: switching it on or picking a window shows
 // COT and sets the timeframe. Leaving 6M/12M clears hedging (see setBigChartTf), so the box is
 // never "checked but inert". Handlers mutate
@@ -124,7 +123,7 @@ function renderBigChartIndicatorBar() {
   const hedge = st.cotHedging && (st.range === '6m' || st.range === '12m');
   const win = (key, range, label, title) =>
     `<button class="fx-timeframe-btn${hedge && st.range === range ? ' active' : ''}" type="button" data-focus-key="${key}" aria-pressed="${hedge && st.range === range}" title="${title}" onclick="toggleBigChartIndicator('${key}', true)">${label}</button>`;
-  bar.innerHTML = panesMenuHtml('bigchart',
+  bar.innerHTML =
     box('showVolume', 'Volume', st.showVolume, 'Show or hide the volume pane')
     + box('showOi', 'Open Interest', st.showOi && oiCotAvail, cftc('Show or hide the Open Interest pane (CFTC reports)'), !oiCotAvail)
     + box('showCot', 'COT', st.showCot && oiCotAvail, cftc('Show or hide the COT net-position pane (CFTC reports)'), !oiCotAvail)
@@ -132,13 +131,12 @@ function renderBigChartIndicatorBar() {
     + box('showOiSeasonal', 'OI Seasonal', st.showOiSeasonal && st.showOi && oiCotAvail, cftc(OI_SEASONAL_TOGGLE_TITLE), !oiCotAvail)
     + `<div class="panes-hedge">`
       + box(hedge && st.range === '12m' ? 'hedge12m' : 'hedge6m', 'COT Hedging', hedge,
-          'Colours each COT report against the midpoint of its trailing window: green above, red below. Switches the chart to that window')
+          'Colours each COT report against the midpoint of the window up to it: green above, red below. Switches the chart to that window')
       + `<div class="fx-timeframe-bar" role="group" aria-label="COT Hedging window">`
-      + win('hedge6m', '6m', '6M', 'The last 6 months: the same read as the Screener&rsquo;s COT Hedging column')
-      + win('hedge12m', '12m', '1Y', 'The last year. The Screener&rsquo;s COT Hedging column reads 6 months')
+      + win('hedge6m', '6m', '6M', 'The 6 months up to each report: the same read as the Screener&rsquo;s COT Hedging column')
+      + win('hedge12m', '12m', '1Y', 'The year up to each report. The Screener&rsquo;s COT Hedging column reads 6 months')
       + `</div></div>`
-    + box('showDividers', 'Dividers', st.showDividers, 'Vertical period dividers: one per month on Daily, one per year on Weekly, Monthly and Quarterly'),
-    [st.showVolume, st.showOi && oiCotAvail, st.showCot && oiCotAvail, st.showSpread].filter(Boolean).length);
+    + box('showDividers', 'Dividers', st.showDividers, 'Vertical period dividers: one per month on Daily, one per year on Weekly, Monthly and Quarterly');
   restoreFocus();
 }
 
@@ -619,6 +617,7 @@ async function selectBigChartMarket(key) {
   if (bodyEl) bodyEl.innerHTML = '<div class="chart-empty">Loading…</div>';
   renderChartHeadQuote(bodyEl, [], 0);          // the new market's quote lands with its chart
   if (typeof renderChartSetup === 'function') renderChartSetup('bigchartSetup', key);
+  renderMarketHours('bigchart', key);
   const cat = await loadCategory(meta.slug);
   const cfg = cat && cat[key];
   if (!cfg) {

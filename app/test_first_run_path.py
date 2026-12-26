@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -304,6 +305,66 @@ class FirstRunRetryTests(unittest.TestCase):
         self._run(answers, exists=lambda: False, seen=seen)
         self.assertEqual(set(seen), {None})
 
+
+
+class BrowserOpensAtOnceTests(unittest.TestCase):
+    """The port accepts connections from the moment LocalServer is built, so nothing is gained
+    by waiting before the browser is sent there."""
+
+    def setUp(self):
+        self.opened = threading.Event()
+        self.reachable = None
+        with socket.socket() as probe:                 # a free port, never the real 8000
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        for target, name, value in ((start, "PORT", self.port),
+                                    (start.webbrowser, "open", self._open),
+                                    (start.LocalServer, "serve_forever", self._serve)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _open(self, url):
+        port = int(url.split(":")[2].split("/")[0])
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            self.reachable = url
+        self.opened.set()
+
+    def _serve(self, *_args):
+        self.in_time = self.opened.wait(0.5)
+
+    def _run(self, call):
+        built = []
+        init = start.LocalServer.__init__
+
+        def remember(server, *args, **kwargs):
+            init(server, *args, **kwargs)
+            built.append(server)
+        with mock.patch.object(start.LocalServer, "__init__", remember), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                call()
+            finally:
+                for server in built:
+                    server.server_close()
+
+    def test_serving_opens_the_browser_without_a_wait(self):
+        with mock.patch.object(start, "_should_run_mac_app", lambda: False):
+            self._run(start.serve)
+        self.assertTrue(self.in_time)
+        self.assertIn(f":{self.port}/", self.reachable)
+
+    def test_so_does_the_mac_app_that_falls_back_to_plain_serving(self):
+        def call():
+            httpd = start.LocalServer(("127.0.0.1", self.port), start.DashboardHandler)
+            start._serve_with_mac_app(httpd, f"http://127.0.0.1:{self.port}/index.html")
+        with mock.patch.object(start, "_run_mac_app", side_effect=ImportError("no PyObjC")):
+            self._run(call)
+        self.assertTrue(self.in_time)
+
+    def test_a_headless_run_opens_none(self):
+        self._run(lambda: start.serve(open_browser=False))
+        self.assertFalse(self.in_time)
 
 
 class MainBranchTests(unittest.TestCase):

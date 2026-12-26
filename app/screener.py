@@ -279,7 +279,10 @@ SEASONAL_MAX_WINDOW = 100   # 'max' curve: large enough to use every available y
 #     got a vote: the Dow falls from Sep 20 to Sep 30 on all four curves. Of 17 days ten are enough,
 #     SEASONAL_MIN_MOVE_DAYS. The Dow votes on the same six days with 6, 7 or 8 either side; 8 lets in
 #     the least beside it, 179 -> 187 (7: 194). Instead of the 21 days it cost the pound's April and the
-#     euro's February.
+#     euro's February. The second look takes seasons of any length, not only the ones step 4 or 5 took
+#     out: platinum rises to Dec 26, falls back within a week and rises again from Jan 3 to Jan 26, in 17
+#     of 21 years. On 21 days the two votes lay seven days apart, step 2 bridged them, step 5 took the
+#     higher top, and the second rise was in no season at all. On 17 days they stand apart.
 #
 # (8) Joined seasons. The bridge of step 3 counts days between votes and stops at a week, however the
 #     curves move meanwhile. Where the next votes' low lies before the top of the season standing,
@@ -1037,13 +1040,12 @@ def _seasonal_fill_seasons(seq, seasons, curves, least=SEASONAL_BRIEF_MIN_SHARE)
 
 
 def _seasonal_add_brief_seasons(seq, conf, curves):
-    """Brief seasons: `seq` with the seasons of the confirmed votes `conf` that were taken out for
-    showing on less than SEASONAL_MIN_VOTED_DAYS or for lasting less than SEASONAL_MIN_SEASON_DAYS
-    (but SEASONAL_MIN_BRIEF_DAYS), where they hold as a whole (_seasonal_fill_seasons). Returns a
-    new list."""
-    seasons = _seasonal_edged_seasons(_seasonal_smear(conf), curves, SEASONAL_MIN_BRIEF_DAYS)
-    return _seasonal_fill_seasons(seq, [
-        s for s in seasons if s[1] < SEASONAL_MIN_SEASON_DAYS or s[3] < SEASONAL_MIN_VOTED_DAYS], curves)
+    """Brief seasons: `seq` with the seasons of the confirmed votes `conf` from SEASONAL_MIN_BRIEF_DAYS
+    on that are not in it yet, where they hold as a whole (_seasonal_fill_seasons): shown on less than
+    SEASONAL_MIN_VOTED_DAYS, shorter than SEASONAL_MIN_SEASON_DAYS, or bridged into a neighbour whose
+    edges left them out. Returns a new list."""
+    return _seasonal_fill_seasons(
+        seq, _seasonal_edged_seasons(_seasonal_smear(conf), curves, SEASONAL_MIN_BRIEF_DAYS), curves)
 
 
 def _seasonal_join_seasons(seq, conf, curves):
@@ -1166,8 +1168,9 @@ def _seasonal_seasons(curves):
          their top, as the Seasonals tab draws them, and lasts SEASONAL_MIN_SEASON_DAYS.
       6. Year rate -- a season the market did not make in SEASONAL_MIN_YEAR_RATE of its years, or
          of the last SEASONAL_RECENT_YEARS, is not significant and does not count.
-      7. Brief seasons -- one that step 4 took out, or that lasts a week but not two, comes back when
-         it is distinct as a whole. Looked for again on SEASONAL_BRIEF_HALF_WINDOW_DAYS.
+      7. Brief seasons -- one that step 4 took out, that lasts a week but not two, or that step 2
+         bridged into a neighbour and step 5 left out, comes back when it is distinct as a whole.
+         Looked for again on SEASONAL_BRIEF_HALF_WINDOW_DAYS.
       8. Joined seasons -- a season runs on over later votes whose low lies before its own top,
          first over the votes of step 2, then over those that half the move is enough for.
       9. Counter-moves -- a move against a season that is one of its own divides it in three.

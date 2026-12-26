@@ -31,14 +31,16 @@ from test_priority_gather import ET, KEYS, _EndingTicker, _FirstPassBase, _frame
 
 
 def _night_after_a_session():
-    """01:00 ET on a recent day whose settle both clocks agree on (not an exchange holiday):
-    every file written then was asked after its session's day had ended."""
-    day = chc.eastern_now().date()
-    while True:
-        now = datetime.combine(day, time(1, 0), tzinfo=ET)
-        if chc.latest_settled_eod_date(now) == series_utils._latest_settled_eod_date(now):
-            return now
+    """01:00 ET today: every file written then was asked after its session's day had ended."""
+    return datetime.combine(chc.eastern_now().date(), time(1, 0), tzinfo=ET)
+
+
+def _evening_of_the_last_holiday():
+    """20:00 ET on the most recent weekday that was no session."""
+    day = chc.eastern_now().date() - timedelta(days=1)
+    while day.weekday() >= 5 or chc._is_session_day(day):
         day -= timedelta(days=1)
+    return datetime.combine(day, time(20, 0), tzinfo=ET)
 
 
 class _ReuseBase(_FirstPassBase):
@@ -188,16 +190,16 @@ class WriterTest(_ReuseBase):
             self.assertFalse(cd._write_contract_history(self.SYM, now_et=self.now))
         self.assertFalse(os.path.exists(chc.cache_path(self.SYM, "5y")))
 
-    def test_a_holiday_evening_file_is_served_but_never_reused(self):
-        # Labor Day after the settle: the generator's clock calls Monday settled, the
-        # server's cutoff is Friday. Rows cut at Friday are not what this run ingested.
+    def test_a_holiday_evening_file_is_the_next_runs_too(self):
+        # Labor Day after the settle hour: the last settle is Friday's, for the server and the
+        # generator alike, and the file holds all of it.
         self.now = datetime(2026, 9, 7, 18, 0, tzinfo=ET)
         frame = _frame_to(datetime(2026, 9, 4).date())
         fy._yf_client.seed({"history": {(self.SYM, "5y", "1d"): frame}, "quotes": {}})
         self.assertTrue(cd._write_contract_history(self.SYM, now_et=self.now))
         payload = self.payload(self.SYM)
         self.assertEqual(payload["settled_through"], "2026-09-04")
-        self.assertNotIn("complete_for", payload)
+        self.assertEqual(payload["complete_for"], "2026-09-04")
 
     def test_a_reused_file_is_kept_not_rewritten(self):
         self.assertTrue(self.write(self.SYM))
@@ -284,6 +286,16 @@ class GatherReuseTest(_ReuseBase):
             for series in ("history", "total_volume_series"):
                 self.assertEqual(second[k]["continuous_contract"][series],
                                  first[k]["continuous_contract"][series], (k, series))
+
+    def test_a_run_on_an_exchange_holiday_is_read_back_as_well(self):
+        # From a holiday's settle hour to the next session's: three days when it is a Friday.
+        self.now = _evening_of_the_last_holiday()
+        self.store_board(self.gather())
+        self.assertTrue(self.requests)
+        self.requests.clear()
+        self.fresh_client()
+        self.gather()
+        self.assertEqual(self.requests, [])
 
     def test_fresh_asks_everything_again(self):
         self.gather()

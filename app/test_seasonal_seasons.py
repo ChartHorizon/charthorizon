@@ -500,6 +500,27 @@ class StrengthTests(unittest.TestCase):
         self.assertEqual(sum(days for _, days, _ in strong + weak), 90)
 
 
+class SwallowedSeasonTests(unittest.TestCase):
+    """Platinum rises to Dec 26, falls back within a week and rises again from Jan 3 to Jan 26, in 17
+    of 21 years. On 21 days the votes of the two rises lay a week apart and were bridged, the edges
+    took the higher top, and the second rise, voted on 14 days, belonged to no season."""
+
+    FIRST, DROP = (100, 30, 12), (130, 6, -3)
+
+    def _seasons(self, *second):
+        curves = _curves(self.FIRST, self.DROP, second)
+        votes = _seasonal_runs([_seasonal_aggregate_dir(curves, d) for d in range(N)])
+        self.assertEqual(len(votes), 2)
+        self.assertLessEqual(votes[1][0] - votes[0][0] - votes[0][1], SEASONAL_MAX_PAUSE_DAYS)
+        return _seasonal_runs(_seasonal_seasons(curves))
+
+    def test_the_second_rise_of_a_bridged_pair_is_a_season_of_its_own(self):
+        self.assertEqual(self._seasons(136, 18, 4), [(101, 30, 1), (137, 18, 1)])
+
+    def test_two_rises_that_make_one_stay_one(self):
+        self.assertEqual(self._seasons(136, 22, 5), [(101, 58, 1)])
+
+
 class BetweenOppositeSeasonsTests(unittest.TestCase):
     """The Dow falls from Sep 20 to Sep 30 on all four curves and rises before and after. On 21 days
     the vote needs 13 that fall, so it had no season there."""

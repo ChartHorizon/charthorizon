@@ -21,7 +21,7 @@
   document.documentElement.setAttribute('data-theme', dark?'dark':'light');
 }catch(e){document.documentElement.setAttribute('data-theme','light');}})();
 </script>
-<link rel="stylesheet" href="web/styles.css?v=76">
+<link rel="stylesheet" href="web/styles.css?v=82">
 </head>
 <body>
 <!-- First Tab stop: past the header and the 39-market sidebar into the open tab (skipToContent, core.js). -->
@@ -131,9 +131,9 @@
     <div class="setup-strip" id="futuresHeatSection" role="group" aria-label="Futures at 3/3" hidden></div>
 
     <div class="chart-card">
-      <div class="chart-head">
+      <div class="chart-head has-hours">
         <div class="chart-titles">
-          <div class="chart-meta"><span class="chart-cat" id="chartCat">–</span><span class="chart-sym" id="chartSym">–</span></div>
+          <div class="chart-meta"><span class="chart-cat" id="chartCat">–</span><span class="chart-sym" id="chartSym">–</span><span class="market-hours line" data-market-hours="overview" role="img" hidden></span></div>
           <!-- Name, then what a trader checks first: the last price and its change, the session it
                settled on (or "Live"), and the market's three signals. Filled by chart.js
                (renderChartHeadQuote) and futures.js (renderChartSetup). -->
@@ -143,6 +143,9 @@
             <span class="chart-setup-slot" id="chartSetup"></span>
           </div>
         </div>
+        <!-- Open or closed, since when, until when (sessions.js). One of the two shows: this box on a
+             wide head, the one-line version beside the category on a narrow one. -->
+        <div class="market-hours box" data-market-hours="overview" role="img" hidden></div>
         <div class="chart-actions">
           <button class="chart-action-btn" id="btnChartPng" type="button" onclick="downloadChart()" title="Download chart as PNG image">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v8M5 7l3 3 3-3M2.5 11.5v1a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-1"/></svg>
@@ -217,7 +220,6 @@
         <div class="seasonals-kicker">Seasonal Tendencies</div>
         <div class="seasonals-title" id="seasonalsTitle" role="heading" aria-level="1">Seasonals</div>
       </div>
-      <button class="screener-btn" id="seasonalsWeakBtn" type="button" aria-pressed="true" onclick="toggleWeakSeasons()" title="Show or hide the weak (hatched) seasons, here and in the Screener. They never count in the setup score">Weak seasons</button>
     </div>
     <div class="seasonals-card">
       <div class="seasonals-card-head">
@@ -239,6 +241,10 @@
             </button>
           </div>
         </div>
+      </div>
+      <div class="seasonals-subhead">
+        <div id="seasonalsPath"></div>
+        <button class="screener-btn seasonals-weak-btn" id="seasonalsWeakBtn" type="button" aria-pressed="true" onclick="toggleWeakSeasons()" title="Show or hide the weak (hatched) seasons, here and in the Screener. They never count in the setup score"><span class="sw-key weak" aria-hidden="true"></span>Weak seasons</button>
       </div>
       <div class="seasonals-body" id="seasonalsBody">
         <div class="seasonals-empty">No seasonal study selected.</div>
@@ -469,18 +475,19 @@
   <div class="bigchart-layout">
     <aside id="bigchartSidebar" aria-label="Markets"></aside>
     <main class="bigchart-main">
-      <div class="bigchart-head">
+      <div class="bigchart-head has-hours">
         <button class="bigchart-sidebar-toggle" id="bigchartSidebarToggle" type="button" onclick="toggleBigChartSidebar()" title="Hide markets" aria-label="Toggle market sidebar" aria-expanded="true">«</button>
         <div class="bigchart-titles">
-          <div class="chart-meta"><span class="bigchart-cat" id="bigchartCat">–</span><span class="bigchart-sym" id="bigchartSym"></span></div>
+          <div class="chart-meta"><span class="bigchart-cat" id="bigchartCat">–</span><span class="bigchart-sym" id="bigchartSym"></span><span class="market-hours line" data-market-hours="bigchart" role="img" hidden></span></div>
           <div class="chart-name-row">
             <div class="bigchart-name" id="bigchartName" role="heading" aria-level="1">Select a market</div>
             <div class="chart-quote" data-chart-quote></div>
             <span class="chart-setup-slot" id="bigchartSetup"></span>
           </div>
         </div>
+        <div class="market-hours box" data-market-hours="bigchart" role="img" hidden></div>
         <!-- Two lines with one job each: the market with its price and the export buttons, then
-             every control of the chart in the order they are used. -->
+             every control of the chart in the order they are used, its panes on a row of their own. -->
         <div class="chart-actions bigchart-exports">
           <!-- Same three actions as the Futures chart, through the same helpers: this tab draws
                with the same loadChart, so 'bigchart' only tells getChartExportContext which body
@@ -503,7 +510,6 @@
           <div class="fx-timeframe-bar bigchart-contractbar" id="bigchartContractBar" role="group" aria-label="Contract"></div>
           <div class="fx-timeframe-bar" id="bigchartCloseBar" role="group" aria-label="Close"></div>
           <div class="fx-timeframe-bar" id="bigchartTfBar" role="group" aria-label="Interval"></div>
-          <div class="bigchart-indicators" id="bigchartIndicatorBar"></div>
           <div class="bigchart-ta" id="bigchartTaBar" role="group" aria-label="Technical indicators"></div>
           <div class="bigchart-viewctrls">
             <label class="bigchart-zoomanchor" title="When zooming, the right edge (newest candle) stays fixed — the chart doesn't shift">
@@ -512,6 +518,7 @@
             </label>
             <button class="bigchart-latest-btn" id="bigchartLatestBtn" type="button" onclick="jumpBigChartToLatest()" title="Jump to the newest candle (keeps the current zoom)" disabled>→| Latest</button>
           </div>
+          <div class="panes-row" id="bigchartIndicatorBar" role="group" aria-label="Panes"></div>
         </div>
       </div>
       <div class="bigchart-chartwrap">
@@ -550,18 +557,19 @@
 </footer>
 
 <script src="ff_data/config.js"></script>
-<script src="web/core.js?v=48"></script>
+<script src="web/core.js?v=51"></script>
 <script src="web/indicators.js?v=4"></script>
-<script src="web/chart.js?v=64"></script>
-<script src="web/futures.js?v=15"></script>
-<script src="web/seasonals.js?v=22"></script>
-<script src="web/screener.js?v=43"></script>
+<script src="web/chart.js?v=71"></script>
+<script src="web/sessions.js?v=1"></script>
+<script src="web/futures.js?v=16"></script>
+<script src="web/seasonals.js?v=24"></script>
+<script src="web/screener.js?v=48"></script>
 <script src="web/forex.js?v=15"></script>
-<script src="web/smt.js?v=19"></script>
+<script src="web/smt.js?v=20"></script>
 <script src="web/tools.js?v=4"></script>
 <script src="web/refresh.js?v=9"></script>
 <script src="web/live.js?v=9"></script>
-<script src="web/bigchart.js?v=27"></script>
+<script src="web/bigchart.js?v=32"></script>
 <script src="web/draw.js?v=34"></script>
 <script src="web/settings.js?v=22"></script>
 <script src="web/disclaimer.js?v=1"></script>

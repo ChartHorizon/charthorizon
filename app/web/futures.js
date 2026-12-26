@@ -256,6 +256,7 @@ async function switchCommodity(key) {
   document.getElementById('chartCat').textContent = meta.category;
   document.getElementById('chartName').textContent = meta.display_name;
   renderChartSetup('chartSetup', key);
+  renderMarketHours('overview', key);
 
   document.getElementById('chartBody').innerHTML =
     '<div class="chart-empty">Loading ' + meta.category + ' data...</div>';

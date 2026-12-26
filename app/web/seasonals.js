@@ -417,7 +417,9 @@ function renderSeasonalChart(cfg, history) {
 
   const pathHtml = seasonalPathHtml(row && row.seasonal_days,
     curves.map(c => ({ label: c.labelKey, points: c.data.points, years: c.data.yearsUsed })), localIsoDate(), seasonalAllDays(row));
-  body.innerHTML = `${pathHtml}<div class="seasonals-chart-wrap">
+  const pathEl = document.getElementById('seasonalsPath');
+  if (pathEl) pathEl.innerHTML = pathHtml;
+  body.innerHTML = `<div class="seasonals-chart-wrap">
     <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="xMinYMin meet" role="img" aria-label="${esc(ariaSummary)}">
       <rect x="0" y="0" width="${W}" height="${H}" fill="${CHART_THEME.bg}" rx="7"/>
       ${bands}
@@ -555,6 +557,8 @@ async function renderSeasonalsPage(key = seasonalState.key || currentKey) {
 
   const body = document.getElementById('seasonalsBody');
   if (body) body.innerHTML = '<div class="seasonals-empty">Loading seasonal history...</div>';
+  const pathEl = document.getElementById('seasonalsPath');
+  if (pathEl) pathEl.innerHTML = '';   // the line belongs to the market being replaced
   const meta = INDEX[key];
   if (!meta) return;
   document.getElementById('seasonalsTitle').textContent = meta.display_name;
@@ -753,12 +757,13 @@ function seasonalWindowRuns(days, fromIso, toIso) {
 }
 
 // The rows the timeline draws: every market with a window in [today - 7 days, today + horizon],
-// sorted by its next turn (the first day from today on whose direction differs from the day
-// before). A market without a turn in range comes after: running windows first, then the
-// ones that closed during the past week; ties by name.
+// by category in the sidebar's order, and inside a category by its next turn (the first day from
+// today on whose direction differs from the day before). A market without a turn in range comes
+// after: running windows first, then the ones that closed during the past week; ties by name.
 function seasonalWindowRows(rows, todayIso, horizonDays) {
   const from = isoAddDays(todayIso, -SEASONAL_WINDOWS_PAST_DAYS);
   const to = isoAddDays(todayIso, horizonDays);
+  const catRank = c => { const i = CATEGORY_POPULARITY.indexOf(c); return i === -1 ? 99 : i; };
   return (rows || [])
     .map(r => {
       const days = seasonalAllDays(r);
@@ -772,10 +777,12 @@ function seasonalWindowRows(rows, todayIso, horizonDays) {
         }
       }
       const activeNow = seasonalDayDir(days, todayIso) !== 0;
-      return { key: r.key, name: r.display_name || (INDEX[r.key] || {}).display_name || r.key, runs, nextTurn, activeNow };
+      const meta = INDEX[r.key] || {};
+      return { key: r.key, name: r.display_name || meta.display_name || r.key, category: r.category || meta.category || 'Other', runs, nextTurn, activeNow };
     })
     .filter(Boolean)
     .sort((a, b) => {
+      if (a.category !== b.category) return catRank(a.category) - catRank(b.category) || a.category.localeCompare(b.category);
       if (a.nextTurn !== b.nextTurn) {
         if (a.nextTurn === null) return 1;
         if (b.nextTurn === null) return -1;
@@ -828,7 +835,7 @@ async function renderSeasonalWindows() {
   const metaEl = document.getElementById('seasonalWindowsMeta');
   if (metaEl) {
     const span = range === 28 ? '4 weeks' : range === 56 ? '8 weeks' : '3 months';
-    metaEl.textContent = `${rows.length} of ${screenerData.length} markets have a ${weakSeasonsShown() ? '' : 'strong '}window in the next ${span} · sorted by next change`;
+    metaEl.textContent = `${rows.length} of ${screenerData.length} markets have a ${weakSeasonsShown() ? '' : 'strong '}window in the next ${span} · by group, next change first`;
   }
   if (!rows.length) {
     body.innerHTML = '<div class="seasonals-empty seasonal-windows-empty">No seasonal windows in this range.</div>';
@@ -839,11 +846,17 @@ async function renderSeasonalWindows() {
   const bodyStyle = window.getComputedStyle(body);
   const padX = (Number.parseFloat(bodyStyle.paddingLeft) || 0) + (Number.parseFloat(bodyStyle.paddingRight) || 0);
   const W = Math.max(560, Math.floor((rect.width || body.clientWidth || 980) - padX));
+  const groups = [];
+  rows.forEach(row => {
+    const last = groups[groups.length - 1];
+    if (last && last.category === row.category) last.rows.push(row);
+    else groups.push({ category: row.category, rows: [row] });
+  });
   // The label column fits the longest name in the weight of the selected row: at a fixed 150px
   // "Natural Gas (Henry Hub)" ran out of the SVG once it was bold.
-  const labelW = Math.ceil(Math.max(...rows.map(r => svgTextWidth(r.name, 12, 700)))) + 20;
-  const padR = 14, padT = 30, padB = 8, rowH = 26, barH = 16;
-  const H = padT + rows.length * rowH + padB;
+  const labelW = Math.ceil(Math.max(...rows.map(r => svgTextWidth(r.name, 12, 700)), ...groups.map(g => svgTextWidth(g.category, 11, 600)))) + 20;
+  const padR = 14, padT = 30, padB = 8, rowH = 26, barH = 16, groupH = 24;
+  const H = padT + groups.length * groupH + rows.length * rowH + padB;
   const plotW = W - labelW - padR;
   const totalDays = isoDaysBetween(from, to) + 1;
   const dayW = plotW / totalDays;
@@ -879,8 +892,7 @@ async function renderSeasonalWindows() {
   const selected = seasonalState.key;
   const textW = s => svgTextWidth(s, 11, 600) + 12;
   const barTexts = [];   // drawn above the today line, which would otherwise run through them
-  const rowSvg = rows.map((row, i) => {
-    const y0 = padT + i * rowH;
+  const rowHtml = (row, y0) => {
     const by = y0 + (rowH - barH) / 2;
     const bars = row.runs.map(run => {
       const bx = x(run.start);
@@ -911,6 +923,16 @@ async function renderSeasonalWindows() {
       + `<rect class="sw-row-hit" x="0" y="${y0}" width="${W}" height="${rowH}"/>`
       + `<text class="sw-label" x="${labelW - 10}" y="${(y0 + rowH / 2).toFixed(1)}" text-anchor="end" dominant-baseline="central">${esc(row.name)}</text>`
       + bars + '</g>';
+  };
+  // A category opens with its name in the label column, ruled off from the one above it.
+  let y = padT;
+  const rowSvg = groups.map((group, i) => {
+    let out = `<g role="group" aria-label="${esc(group.category)}">`;
+    if (i) out += `<line class="sw-group-rule" x1="0" x2="${W - padR}" y1="${y + 2}" y2="${y + 2}"/>`;
+    out += `<text class="sw-group" x="${labelW - 10}" y="${y + groupH / 2 + 2}" text-anchor="end" dominant-baseline="central">${esc(group.category)}</text>`;
+    y += groupH;
+    group.rows.forEach(row => { out += rowHtml(row, y); y += rowH; });
+    return out + '</g>';
   }).join('');
 
   body.innerHTML = `<div class="seasonal-windows-wrap">

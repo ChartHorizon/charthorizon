@@ -71,7 +71,6 @@ from fetch_yfinance import *  # noqa: F401,F403
 from screener import *  # noqa: F401,F403
 import fx_rates
 import fetch_yfinance
-import series_utils
 
 import yahoo_gateway
 import contract_history_cache
@@ -254,9 +253,9 @@ def _write_contract_history(symbol, now_et=None, period=contract_history_cache.P
 
     The rows are the generator's own ingest rows (chart_history: its trim and its volume
     test), so a file never carries a bar the generator rejected as unsettled. They are then
-    cut at the SERVER's cutoff (holiday-aware) for `now_et`, which is also the stamp: a file
-    never extends past its own `settled_through`, whatever the generator's clock (which does
-    not skip holidays, and reads the time at the write) would have kept.
+    cut at the settle cutoff for `now_et`, which is also the stamp: a file never extends past
+    its own `settled_through`, whatever the trim above (which reads the time at the write)
+    would have kept.
 
     `now_et` is when the run started (gather_commodity_data passes it), not when the file is
     written. A frame fetched at 17:28 ET still holds that session's forming bar when it is
@@ -271,11 +270,9 @@ def _write_contract_history(symbol, now_et=None, period=contract_history_cache.P
     for this settle — a thin far month that did not print, a month not listed yet — so it is
     written with `settled_through: null` (the server refetches it at once, as if there were no
     file) and `complete_for` (the next run of the same settle takes it instead of asking:
-    contract_history_cache.is_complete_answer). `complete_for` is left out when the
-    generator's clock and the server's disagree (an exchange holiday after the settle: the
-    rows here are cut short of what this run ingested), and an empty answer is not kept while
-    the 429 breaker is open, when "empty" can be a throttle in disguise. `expiry` lets an
-    expired contract's file serve every later settle.
+    contract_history_cache.is_complete_answer). An empty answer is not kept while the 429
+    breaker is open, when "empty" can be a throttle in disguise. `expiry` lets an expired
+    contract's file serve every later settle.
 
     A file this run took instead of asking (reuse on, and fetch_yfinance.load_kept_answer
     would take it) is kept as it is: rewriting it would date an old answer as a new one. Only
@@ -303,14 +300,11 @@ def _write_contract_history(symbol, now_et=None, period=contract_history_cache.P
         settled = cutoff.isoformat()
         rows = [r for r in rows or [] if str(r.get("date") or "")[:10] <= settled]
         reaches = bool(rows) and str(rows[-1].get("date") or "")[:10] >= settled
-        complete = series_utils._latest_settled_eod_date(now) == cutoff
         if not rows and yahoo_gateway.gateway().cooldown_active():
-            complete = False
-        if not reaches and not complete:
             return False
         payload = contract_history_cache.build_payload(
             symbol, period, rows, cutoff if reaches else None, now.timestamp(),
-            complete_for=cutoff if complete else None, expiry=expiry,
+            complete_for=cutoff, expiry=expiry,
             contract_type=contract_type)
         return contract_history_cache.write_payload(path, payload, replace=_replace_with_retry)
     except Exception as exc:
@@ -445,8 +439,8 @@ def _gather_one_market(key, cfg, cot_all, count, cached=None, written=None, now_
         seasonal_history = fetch_seasonal_price_history(cfg, chart_history)
     else:
         seasonal_history = []  # reuse the cached seasonal history (refreshed yearly)
-    chart_history, total_volume_series, calendar_spread_series = fetch_yfinance_liquid_continuous_history(
-        cfg, fallback_history=chart_history)
+    chart_history, total_volume_series, calendar_spread_series, spread_extras = \
+        fetch_yfinance_liquid_continuous_history(cfg, fallback_history=chart_history)
     continuous_contract = build_continuous_contract(
         cfg, chart_symbol, chart_history, total_volume_series=total_volume_series)
     continuous_contract["seasonal_history"] = seasonal_history
@@ -470,6 +464,9 @@ def _gather_one_market(key, cfg, cot_all, count, cached=None, written=None, now_
         "daily_oi_snapshot": None,
         "cot_series": cot_series,
         "calendar_spread_series": calendar_spread_series,
+        "calendar_spread_lead_in": spread_extras["lead_in"],
+        "calendar_spread_rolls": spread_extras["rolls"],
+        "spread_history": spread_extras["archive"],
     }
 
 
@@ -567,8 +564,6 @@ def gather_commodity_data(count=6, on_first_pass=None, fresh=False):
     could only return the same rows. That is a later start on the same day, or any start
     between Friday's settle and Monday's. The first run after each settle asks for
     everything, as before. `fresh` (start.py --force-refresh) asks for everything regardless.
-    Reuse stays off on an exchange holiday after its settle, when the generator's clock and
-    the server's name different sessions.
     """
     # Before any request: every contract-history file this run writes is cut and stamped
     # at the settle cutoff of this moment, never at its write time (_write_contract_history).
@@ -576,8 +571,6 @@ def gather_commodity_data(count=6, on_first_pass=None, fresh=False):
     cutoff = contract_history_cache.latest_settled_eod_date(run_now)
     if fresh:
         print("-> Cache: not read (--force-refresh); every answer is asked for again")
-    elif series_utils._latest_settled_eod_date(run_now) != cutoff:
-        print(f"-> Cache: not read (exchange holiday after the {cutoff.isoformat()} settle)")
     else:
         fetch_yfinance.enable_cache_reuse(cutoff)
     try:
@@ -773,6 +766,7 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
     # 1) Lightweight index: metadata only per market (for the sidebar)
     index = {}   # key -> {display_name, category, slug}
     by_cat = {}  # category -> { key -> full_payload }
+    spread_history = {}  # key -> this run's rows for the SQLite spread archive
     quality_index = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "policy": "Fresh API data is rejected when it would materially shorten, age, or gap a healthier local EoD history.",
@@ -821,7 +815,18 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
             _cap_series_to_date(entry.get("calendar_spread_series") or [], board_settled),
             previous_payload.get("calendar_spread_series"),
         )
-        if calendar_spread_series and calendar_spread_series[0].get("source") == "previous_local_store":
+        # The pane's days before this pair became front/next, from the same source as the series.
+        spread_reused = bool(calendar_spread_series
+                             and calendar_spread_series[0].get("source") == "previous_local_store")
+        calendar_spread_lead_in = (previous_payload if spread_reused else entry).get(
+            "calendar_spread_lead_in") or []
+        # The days a new month became the front. Only ever added to, see merge_spread_rolls.
+        calendar_spread_rolls = merge_spread_rolls(
+            entry.get("calendar_spread_rolls"), previous_payload.get("calendar_spread_rolls"),
+            calendar_spread_series[-1].get("front_contract") if calendar_spread_series else None)
+        # For the archive only: {date, pair, spread} across rolls. Never in the JSON.
+        spread_history[key] = _cap_series_to_date(entry.get("spread_history") or [], board_settled)
+        if spread_reused:
             print(f"   · {cfg['display_name']}: calendar spread reused from previous refresh "
                   f"(fresh scan reached no further)")
         # COT: keep the fresh series, but fall back to the previously stored COT
@@ -989,6 +994,8 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
             "continuous_contract": continuous,
             "daily_oi_series": daily_oi_series,
             "calendar_spread_series": calendar_spread_series,
+            "calendar_spread_lead_in": calendar_spread_lead_in,
+            "calendar_spread_rolls": calendar_spread_rolls,
             "cot_series": cot_series,
             "specs": spec,
             "roll_dates": build_roll_dates(key, cfg, continuous.get("history") or []),
@@ -1078,6 +1085,9 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
                         # so just write the fresh contiguous block — no accumulation.
                         eod_store.write_calendar_spread(
                             conn, market_key, mk.get("calendar_spread_series", []))
+                        # The same term structure across rolls, kept for good.
+                        eod_store.write_spread_history(
+                            conn, market_key, spread_history.get(market_key))
                         eod_store.write_market_meta(conn, market_key, {
                             "display_name": mk.get("display_name"),
                             "category": mk.get("category"),
@@ -1092,7 +1102,8 @@ def generate_html(dataset, out_path="commodity_dashboard.html", data_dir="ff_dat
             kept_note = f" · {kept} series kept local (fresh was worse)" if kept else ""
             print(f"   ✓ {db_path}  (SQLite archive: "
                   f"{stats['ohlcv_bars']:,} bars · {stats['open_interest']:,} OI · {stats['cot']:,} COT"
-                  f" · {stats['calendar_spread']:,} spread{kept_note})")
+                  f" · {stats['calendar_spread']:,} spread"
+                  f" · {stats['spread_history']:,} spread history{kept_note})")
         except Exception as exc:
             print(f"   ⚠  SQLite archive skipped ({exc}) — JSON dashboard data is unaffected")
 

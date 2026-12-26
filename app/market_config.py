@@ -11,7 +11,7 @@ import json
 import re
 import urllib.request
 import urllib.parse
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from dateutil.relativedelta import relativedelta
 
 try:
@@ -42,12 +42,13 @@ __all__ = [
     'CONTRACT_SPECS',
     'MONTH_CODES',
     'MONTH_NAMES',
+    'SPREAD_LEAD_IN_DAYS',
     'SPREAD_MAX_GAP_DAYS',
     'SPREAD_ROLL_CONFIRM_DAYS',
+    'SPREAD_SERIAL_ROLL_DAYS',
     'SPREAD_SPIKE_REVERT_PCT',
     'YF_CONTRACT_LOOKAHEAD',
     'YF_EOD_BOARD_SETTLE_MIN_RATIO',
-    'YF_EOD_SETTLE_READY_ET',
     'YF_LIQUID_ACTIVE_DAYS_AFTER_EXPIRY',
     'YF_LIQUID_ACTIVE_DAYS_BEFORE_EXPIRY',
     'REFRESH_FETCH_WORKERS',
@@ -131,7 +132,6 @@ YF_VOLUME_SUSPECT_RECENT_DAYS = 420
 # platinum rejected a clean 20-year fetch every night from 2026-06-12 on and froze --
 # JSON and SQLite archive alike -- while data_quality still reported it as "ok".
 YF_HISTORY_GAP_WINDOW_DAYS = 1095   # 3 years
-YF_EOD_SETTLE_READY_ET = time(17, 30)  # a daily bar is only a settled EoD after this ET time (mirrors start.py)
 YF_EOD_BOARD_SETTLE_MIN_RATIO = 0.5    # a market's final bar fixes the board-wide settled date only if its volume is >= this fraction of its recent norm
 YF_LIQUID_CONTINUOUS_LOOKBACK_MONTHS = 12  # 12M covers the volume-led 6M/12M views; older single contracts are delisted at Yahoo, so the continuous fallback fills the rest (roll markers come from the expiry calendar)
 YF_LIQUID_CONTINUOUS_FORWARD_MONTHS = 18
@@ -144,6 +144,8 @@ REFRESH_FETCH_WORKERS = 4  # parallel yfinance fetches during a board refresh; c
                            # margin under rate limits. Set to 1 to force the sequential path.
 SPREAD_SPIKE_REVERT_PCT = 0.02       # drop a one-day calendar-spread value that spikes >this fraction of the front price and reverts next day
 SPREAD_MAX_GAP_DAYS = 7              # keep only the most recent calendar-spread run without a gap larger than this (drops the sparse older backfill; Yahoo only serves the current contracts)
+SPREAD_SERIAL_ROLL_DAYS = 25         # an =F series that also walks through unlisted months is on the listed one only this shortly before its expiry (spread_roll_day)
+SPREAD_LEAD_IN_DAYS = 365            # how far back the pane shows the current pair before it became front/next (build_spread_lead_in)
 SPREAD_ROLL_CONFIRM_DAYS = 2  # a higher volume lead becomes the spread's front only after holding this many sessions; mid-roll the two nearest months flip back and forth daily
 
 # Generator gateway profile. Deliberately looser than the server's live profile
@@ -936,7 +938,7 @@ CONTRACT_SPECS = {
         "tick": "$0.01 per cwt = $20.00 per contract",
         "contract_size": "200,000 pounds",
         "expiration": "Business day after the USDA price release (approx. 5th business day of the following month)",
-        "trading_hours": CME_ENERGY_HOURS,
+        "trading_hours": "CME Globex: Sun-Fri 18:00-17:00 ET, daily pause 17:00-18:00 ET, Fri until 14:55 ET",
         "source": "CME",
         "source_url": "https://www.cmegroup.com/markets/agriculture/dairy/class-iii-milk.contractSpecs.html",
         "expiry_rule": {"kind": "last_bd_of_prev_month", "params": {"k": 0}},
@@ -991,7 +993,7 @@ CONTRACT_SPECS = {
         "tick": "0.005 index pts = $5.00 per contract",
         "contract_size": "$1.000 × Index",
         "expiration": "Second business day before the third Wednesday of the delivery month",
-        "trading_hours": "ICE: Sun-Fri 20:00-17:00 ET, daily pause 17:00-20:00 ET",
+        "trading_hours": "ICE: Sun-Fri 20:00-17:00 ET, daily pause 17:00-20:00 ET, Sun from 18:00 ET",
         "source": "ICE",
         "source_url": "https://www.ice.com/products/194/US-Dollar-Index-Futures",
         "expiry_rule": {"kind": "bd_before_third_wednesday", "params": {"n": 2}},
@@ -1123,7 +1125,7 @@ CONTRACT_SPECS = {
         "tick": "$5.00 per bitcoin = $25.00 per contract",
         "contract_size": "5 bitcoin",
         "expiration": "Last Friday of the contract month (cash-settled to the CME CF Bitcoin Reference Rate)",
-        "trading_hours": CME_ENERGY_HOURS,
+        "trading_hours": "CME Globex: 24/7, pause Sat 03:00-05:00 ET",
         "source": "CME",
         "source_url": "https://www.cmegroup.com/markets/cryptocurrencies/bitcoin/bitcoin.contractSpecs.html",
         "expiry_rule": {"kind": "nth_last_bd_of_delivery", "params": {"n": 1}},
@@ -1134,7 +1136,7 @@ CONTRACT_SPECS = {
         "tick": "$0.05 per ether = $2.50 per contract",
         "contract_size": "50 ether",
         "expiration": "Last Friday of the contract month (cash-settled to the CME CF Ether-Dollar Reference Rate)",
-        "trading_hours": CME_ENERGY_HOURS,
+        "trading_hours": "CME Globex: 24/7, pause Sat 03:00-05:00 ET",
         "source": "CME",
         "source_url": "https://www.cmegroup.com/markets/cryptocurrencies/ether/ether.contractSpecs.html",
         "expiry_rule": {"kind": "nth_last_bd_of_delivery", "params": {"n": 1}},

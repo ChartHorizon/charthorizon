@@ -12,7 +12,9 @@ Design (per DATA_STRATEGY.md):
   - total_volume      : daily total volume per market
   - open_interest     : open interest per market (CFTC reports only)
   - cot               : COT per market (CFTC; weekly, twice weekly since 2026-12-16)
-  - calendar_spread   : daily front-minus-next calendar spread per market
+  - calendar_spread   : front-minus-next spread of the pair trading today (a snapshot,
+                        rewritten every refresh)
+  - spread_history    : the same spread day by day across every roll (never purged)
   - market_meta       : per-market descriptive fields + last refresh / quality
 
 Everything is keyed by a stable ``market_key`` (e.g. "wti_crude") plus ``date``.
@@ -23,6 +25,7 @@ re-running a day overwrites it cleanly instead of duplicating.
 import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import date, timedelta
 
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(__file__), "ff_data", "charthorizon.db")
 
@@ -83,6 +86,15 @@ CREATE TABLE IF NOT EXISTS calendar_spread (
     front_close    REAL,
     next_close     REAL,
     source         TEXT,
+    PRIMARY KEY (market_key, date)
+);
+
+CREATE TABLE IF NOT EXISTS spread_history (
+    market_key     TEXT NOT NULL,
+    date           TEXT NOT NULL,
+    spread         REAL NOT NULL,
+    front_contract TEXT NOT NULL,
+    next_contract  TEXT NOT NULL,
     PRIMARY KEY (market_key, date)
 );
 
@@ -218,6 +230,30 @@ def write_calendar_spread(conn, market_key, series):
     return _upsert_many(conn, "calendar_spread", cols, rows)
 
 
+SPREAD_HISTORY_CORRECTION_DAYS = 7
+
+
+def write_spread_history(conn, market_key, rows):
+    """Archive the term structure across rolls: one row per market and day.
+
+    The first reading of a day stays. Yahoo purges a month once it has expired, so a later run
+    knows less about an old day than the run that recorded it. Only the last
+    SPREAD_HISTORY_CORRECTION_DAYS before the newest row may be corrected: a settlement posted
+    late, or a roll that is confirmed a session after it happened."""
+    if not rows:
+        return 0
+    newest = date.fromisoformat(max(str(r["date"])[:10] for r in rows))
+    since = (newest - timedelta(days=SPREAD_HISTORY_CORRECTION_DAYS)).isoformat()
+    conn.executemany(
+        "INSERT INTO spread_history (market_key,date,spread,front_contract,next_contract) "
+        "VALUES (?,?,?,?,?) ON CONFLICT(market_key,date) DO UPDATE SET "
+        "spread=excluded.spread, front_contract=excluded.front_contract, "
+        "next_contract=excluded.next_contract WHERE spread_history.date >= ?",
+        [(market_key, str(r["date"])[:10], r["spread"], r["front_contract"], r["next_contract"], since)
+         for r in rows])
+    return len(rows)
+
+
 def write_market_meta(conn, market_key, meta):
     cols = ["market_key", "display_name", "category", "currency", "unit",
             "tick_decimals", "cftc_code", "last_refresh", "quality_json"]
@@ -284,6 +320,15 @@ def read_calendar_spread(conn, market_key, since=None):
     return [dict(r) for r in conn.execute(q, args).fetchall()]
 
 
+def read_spread_history(conn, market_key, since=None):
+    q = "SELECT date,spread,front_contract,next_contract FROM spread_history WHERE market_key=?"
+    args = [market_key]
+    if since:
+        q += " AND date >= ?"; args.append(since)
+    q += " ORDER BY date"
+    return [dict(r) for r in conn.execute(q, args).fetchall()]
+
+
 def read_market_meta(conn, market_key):
     row = conn.execute("SELECT * FROM market_meta WHERE market_key=?", (market_key,)).fetchone()
     return dict(row) if row else None
@@ -297,7 +342,8 @@ def all_market_keys(conn):
 def store_stats(conn):
     """Quick row counts per table, for logging/diagnostics."""
     out = {}
-    for t in ("ohlcv_bars", "total_volume", "open_interest", "cot", "calendar_spread", "market_meta"):
+    for t in ("ohlcv_bars", "total_volume", "open_interest", "cot", "calendar_spread", "spread_history",
+              "market_meta"):
         out[t] = conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"]
     return out
 

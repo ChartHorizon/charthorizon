@@ -13,7 +13,9 @@ import urllib.request
 import urllib.parse
 from datetime import date, datetime, time, timedelta
 from dateutil.relativedelta import relativedelta
-# The one price-rounding rule (see _round_price). yahoo_gateway imports only the stdlib: no cycle.
+# The one settle clock (see _latest_settled_eod_date) and the one price-rounding rule (see
+# _round_price). Both modules import only the stdlib at load time: no cycle.
+import contract_history_cache
 from yahoo_gateway import round_price
 
 try:
@@ -39,7 +41,6 @@ except ImportError:
 # ---- cross-module dependencies (from the lower layers) ----
 from market_config import (
     YF_EOD_BOARD_SETTLE_MIN_RATIO,
-    YF_EOD_SETTLE_READY_ET,
     YF_VOLUME_SUSPECT_LOOKBACK,
     YF_VOLUME_SUSPECT_MIN_REFERENCE,
     YF_VOLUME_SUSPECT_RATIO,
@@ -111,19 +112,14 @@ def _eastern_now():
 
 
 def _latest_settled_eod_date(now_et=None):
-    """Latest business day whose futures session has settled, as of `now_et` (ET).
+    """Latest session whose futures have settled, as of `now_et` (ET): the server's own rule,
+    exchange holidays included (contract_history_cache.latest_settled_eod_date).
 
-    Mirrors start.py's freshness gate: today's bar counts as a settled EoD only after
-    YF_EOD_SETTLE_READY_ET; before that (and on weekends) the latest settled EoD is the
-    previous business day."""
-    now_et = now_et or _eastern_now()
-    day = now_et.date()
-    if day.weekday() < 5 and now_et.time() >= YF_EOD_SETTLE_READY_ET:
-        return day
-    day -= timedelta(days=1)
-    while day.weekday() >= 5:
-        day -= timedelta(days=1)
-    return day
+    One definition on purpose. While this one skipped weekends only, a holiday counted as a
+    settled session here and not there, from its settle hour to the next session's: the
+    generator took in the bar of a market that trades through it (bitcoin, ether) and kept
+    no answer for the next run."""
+    return contract_history_cache.latest_settled_eod_date(now_et or _eastern_now())
 
 
 def _bar_date(row):

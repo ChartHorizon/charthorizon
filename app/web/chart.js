@@ -717,41 +717,51 @@ function setBtnStatus(buttonId, labelId, text, restore, ms = 2400) {
   setTimeout(() => { label.textContent = restore; btn.classList.remove('copied'); }, ms);
 }
 
-// Share the current chart on X (Twitter). X attaches no image via URL, so we copy the
-// chart PNG to the clipboard and the user pastes it into the post with Cmd/Ctrl+V.
+// Share a PNG on X (Twitter). No link can carry an image there: neither route takes one, and the
+// share_target in X's manifest (POST compose/tweet) leads nowhere, nothing on their side reads the
+// file (checked 2026-12-26). So the image goes to the clipboard and the user pastes it into the post.
+//
+// The dialog comes BEFORE X opens, on purpose: the new tab covers this page, so a hint shown after
+// the click is never seen and the post looks as if the image had been lost.
 //
 // Open the FULL composer (`/compose/post`), NOT the web intent (`/intent/post`): the
 // intent dialog accepts no media at all — no upload button, no paste target — so it
 // silently swallowed the pasted image and posted text only, in every browser. Both
 // routes take the same `?text=` prefill. Do not "simplify" this back to /intent/post.
 //
-// The clipboard write must be ISSUED inside the click gesture: Safari/WebKit rejects a
-// write made after `await`, so we hand ClipboardItem a Promise<Blob> (the blob renders
-// lazily) instead of awaiting the blob first. Chrome/Firefox accept the promise form
-// too. Awaiting the blob first silently failed on Safari (no image).
-async function shareToX(kind = 'overview') {
-  const ctx = getChartExportContext(kind);
-  const text = `${ctx.name || 'Chart'} · ChartHorizon`;
-  const composeUrl = `https://x.com/compose/post?text=${encodeURIComponent(text)}`;
-
-  let copied = false;
-  if (navigator.clipboard && window.ClipboardItem) {
+// `png` is a Promise<Blob>, handed to ClipboardItem as it is: the write must be ISSUED inside the
+// click gesture, and Safari/WebKit rejects one made after `await`. Chrome/Firefox accept it too.
+async function sharePngToX(png, name, filename, popupBlocked) {
+  let copied = true;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  } catch (e) {
+    copied = false;
     try {
-      await navigator.clipboard.write([
-        new ClipboardItem({ 'image/png': chartSvgToPngBlob(CHART_EXPORT_WIDTH, kind) }),
-      ]);
-      copied = true;
-    } catch (e) {
-      // Clipboard blocked/unavailable — still open the compose window.
+      triggerDownload(await png, filename);
+    } catch (err) {
+      console.error('Share on X failed:', err);
+      appNotice('Chart export failed: ' + err.message);
+      return;
     }
   }
+  const pasteKeys = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd+V' : 'Ctrl+V';
+  const go = await appAsk(copied
+    ? { title: 'Chart image copied',
+        message: `X does not let a website attach an image. Once the post opens, press ${pasteKeys} to add it.`,
+        confirmLabel: 'Open X' }
+    : { title: 'Chart image downloaded',
+        message: 'The browser did not allow copying the image, and X does not let a website attach one. Once the post opens, drag the PNG from your downloads into it.',
+        confirmLabel: 'Open X' });
+  if (!go) return;
+  const text = `${name} · ChartHorizon`;
+  if (!window.open(`https://x.com/compose/post?text=${encodeURIComponent(text)}`, '_blank')) popupBlocked();
+}
 
-  const win = window.open(composeUrl, '_blank');
-  if (!win) {
-    setBtnStatus(ctx.xButtonId, ctx.xLabelId, 'Allow popups', '', 3000);
-    return;
-  }
-  setBtnStatus(ctx.xButtonId, ctx.xLabelId, copied ? 'Copied · paste in X' : 'Opened X', '', 3000);
+function shareToX(kind = 'overview') {
+  const ctx = getChartExportContext(kind);
+  return sharePngToX(chartSvgToPngBlob(CHART_EXPORT_WIDTH, kind), ctx.name || 'Chart', chartExportName('png', kind),
+    () => setBtnStatus(ctx.xButtonId, ctx.xLabelId, 'Allow popups', '', 3000));
 }
 
 // ── Build sidebars grouped by category from the lightweight INDEX ──
@@ -801,7 +811,7 @@ function panesHeight(state, k = 1) {
   let h = 0;
   if (state.showVolume) h += Math.round(PANE_H.volume * k) + PANE_GAP;
   // OI and COT default on (the Futures tab's flags start undefined, and undefined !== false);
-  // both tabs can turn each off through their Panes control.
+  // both tabs can turn each off in the row of pane boxes.
   const oiCotOk = paneShowsOiCot(state.interval);
   if (oiCotOk && state.showOi !== false) h += Math.round(PANE_H.oi * k) + PANE_GAP;
   if (oiCotOk && state.showCot !== false) h += Math.round(PANE_H.cot * k) + PANE_GAP;
@@ -827,7 +837,7 @@ const CHART_SVG_CHROME = 30;     // the SVG's own top padding (8) and date axis 
 // What surrounds the SVG, in px: `above` from the top of the page, `below` to the card's edge.
 // Measured off the last render (the control row, the 3/3 strip and the legend all wrap by width);
 // the numbers here only serve the first paint, which corrects itself.
-let _overviewChrome = { above: 294, below: 56 };
+let _overviewChrome = { above: 330, below: 56 };
 let _overviewFit = null;         // what the chart on screen was drawn with
 
 function fitOverviewChart() {
@@ -968,6 +978,7 @@ function _renderTaPane(ind, data, geo) {
 }
 
 const RANGE_DAYS = { '6m': 182, '12m': 365, '5y': 1825, '20y': 7305, 'max': 100000 };
+const RANGE_WORDS = { '6m': '6-month', '12m': '1-year' };   // the two COT Hedging windows, in a heading
 const CONTRACT_HISTORY_PERIOD = '5y';
 
 // Calendar bucket keys for the aggregated timeframes. Shared by the aggregation, the live
@@ -1334,8 +1345,8 @@ function normalizeSpreadSeries(series) {
 // Weekly Outlook (wkDrawChart in screener.js). Each used to keep its own copy of the scale and
 // the labels, and both grew the same zero-label collision at once.
 
-// What the pane draws: the run of the pair trading today — the spread of the current front
-// month, which starts over at every roll. The generator writes nothing else since 2026-09-12
+// Which pair the pane draws: the one trading today, never an earlier one. The spread of the
+// current front month starts over at every roll. The generator writes nothing else since 2026-09-12
 // (`_trailing_same_pair_spread`); a category file written before could still carry ONE
 // preceding pair, which sat at an unrelated level behind the break and read as a broken line
 // (sugar, 2026-09-09: Oct/Mar at -0.99, Mar/May at +0.63). `series` is date-sorted.
@@ -1346,6 +1357,79 @@ function currentPairSpread(series) {
          && series[start - 1].next_contract === last.next_contract) start--;
   return series.slice(start);
 }
+
+// The points the pane draws: the current pair since it became front/next, and before that the
+// same pair while it was not yet (`calendar_spread_lead_in`), so a fresh roll no longer opens on
+// a single point. Only the pane reads those days: the term-structure signal, the 3/3 band and
+// the exported cards take `calendar_spread_series`, the front pair of each day.
+function drawnSpreadSeries(cfg) {
+  const leadIn = _isCardMode() ? [] : (cfg.calendar_spread_lead_in || []);
+  return currentPairSpread(normalizeSpreadSeries(leadIn.concat(cfg.calendar_spread_series || [])));
+}
+
+// The dividers of the spread pane, oldest first: every roll between the two dates.
+//   {date, label: "Roll Nov 19"}          the session a new month took the volume lead for good
+//                                         (`calendar_spread_rolls`)
+//   {date, label: "U26", expiry}          an older month whose roll day is not on file: its
+//                                         scheduled expiry (`roll_dates`), the latest day it can
+//                                         have rolled. Drawn fainter, never called a roll.
+// Never on cards.
+function spreadRollsIn(cfg, firstDate, lastDate) {
+  if (_isCardMode()) return [];
+  const month = code => code.slice(-2) + code.slice(-3, -2);   // ZCH27 / H27 -> 27H, sorts by date
+  const known = (cfg.calendar_spread_rolls || []).map(r => (
+    { date: r.date, month: month(r.front_contract), label: `Roll ${fmtAxisDate(r.date).slice(0, 6)}` }));
+  // A month that expires after a known roll into a later one was already left on that day.
+  const expiries = (cfg.roll_dates || []).filter(e => e.code
+    && !known.some(r => r.date <= e.date && month(e.code) < r.month))
+    .map(e => ({ date: e.date, label: e.code, expiry: true }));
+  return known.concat(expiries)
+    .filter(r => new Date(r.date) > firstDate && new Date(r.date) <= lastDate)
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+// One dashed line per roll, on the edge between the last session before it and the first after it
+// (`edgeAt(date)`). "Roll ..." stands left of its line, where the older days are; a month code right
+// of it, as on the price pane's own expiry lines. Either takes the other side, or the pane's top,
+// when a neighbour or the curve (`pts`) is in the way, and is dropped when nothing is free. The
+// newest roll picks first.
+function spreadRollsSvg(rolls, pts, edgeAt, top, bottom, minX, maxX) {
+  const xs = rolls.map(r => edgeAt(r.date));
+  const taken = [];
+  let svg = '';
+  for (let i = rolls.length - 1; i >= 0; i--) {
+    const x = xs[i], r = rolls[i];
+    if (i < rolls.length - 1 && x >= xs[i + 1]) continue;   // the same weekly or monthly candle
+    svg += rollLineSvg(x, top, bottom, r.expiry);
+    const width = r.label.length * 5.6 + 6;
+    const sides = [[x - width, x, x - 4, 'end'], [x, x + width, x + 4, 'start']];
+    if (r.expiry) sides.reverse();
+    const spots = [bottom - 4, top + 11].flatMap(y => sides.map(side => [...side, y]));
+    const spot = spots.find(([x0, x1, , , y]) => x0 >= minX && x1 <= maxX
+      && !xs.some(other => other > x0 && other < x1)
+      && !taken.some(t => t.y === y && t.x0 < x1 && t.x1 > x0)
+      && !curveCrosses(pts, x0, x1, y - 10, y + 3));
+    if (!spot) continue;
+    svg += rollLabelSvg(r.label, spot[2], spot[4], spot[3]);
+    taken.push({ x0: spot[0], x1: spot[1], y: spot[4] });
+  }
+  return svg;
+}
+
+// Whether the line through `pts` (ascending x) touches the box.
+function curveCrosses(pts, x0, x1, y0, y1) {
+  return pts.some((p, i) => {
+    const q = pts[i + 1] || p;
+    if (q.x < x0 || p.x > x1) return false;
+    return Math.max(p.y, q.y) >= y0 && Math.min(p.y, q.y) <= y1;
+  });
+}
+
+const SPREAD_EXPIRY_NOTE = ' · faint lines: expiry, roll day not on file';
+const rollLineSvg = (x, top, bottom, faint = false) =>
+  `<line x1="${x.toFixed(1)}" y1="${top.toFixed(1)}" x2="${x.toFixed(1)}" y2="${bottom.toFixed(1)}" stroke="${CHART_THEME.text}" stroke-width="1" stroke-dasharray="5,4" opacity="${faint ? 0.28 : 0.6}"/>`;
+const rollLabelSvg = (label, x, y, anchor) =>
+  `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="10" font-weight="600" text-anchor="${anchor}" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${label}</text>`;
 
 // A spread moves in whole price steps, and where one leg barely trades they are coarse: the
 // 10Y's Dec/Mar pair sat on three levels (5.5, 6 and 6.5 32nds) for its first eleven sessions
@@ -1397,7 +1481,7 @@ function spreadSideColor(v) {
 // SVG path data per side, split exactly where the line crosses zero. The line also breaks
 // across a gap of more than 7 days, so missing days aren't bridged, and at a change of contract
 // pair — connecting two pairs would draw the step between two different horizons as a move in
-// the spread. The pane passes one pair only (currentPairSpread); the pair break is the guard.
+// the spread. The pane passes one pair only (drawnSpreadSeries); the pair break is the guard.
 // On an aggregated timeframe the points are one per candle and carry its index (`bar`): a gap
 // there is a candle without a value, never a date rule — weekly points are 7 days apart and 8
 // after a holiday Friday, and 7 days would break a monthly line between every two candles.
@@ -2338,15 +2422,19 @@ function loadChart(cfg, opts = {}) {
   const latestCotDate = cot.length ? cot[cot.length - 1].date : null;
   const cotValue = cotNetOf;   // core.js — the one definition, shared with the Weekly Outlook
   const cotHedgingActive = chartState.cotHedging && (chartState.range === '6m' || chartState.range === '12m');
-  // The program window is the selected range here (6M or 12M); the Weekly Outlook draws the
-  // fixed 6M one, because that is what the screener's COT Hedging column reports. Both go
-  // through cotHedgeWindow() in core.js — see the note there.
+  // The program window is the selected range here (6M or 12M); the Weekly Outlook always takes the
+  // 6M of the screener's COT Hedging column. On screen every bar is read against the window up to
+  // its own report (cotHedgeRows in core.js), like the Outlook's, so a bar's colour is what the
+  // program said that day. A card keeps one level for its whole window.
   function trailingCotWindow(series, range) {
     if (!series.length || (range !== '6m' && range !== '12m')) return [];
     return cotHedgeWindow(series, RANGE_DAYS[range] || 365);
   }
-  const hedgeCot = cotHedgingActive ? trailingCotWindow(cot, chartState.range) : [];
-  const cotBars = lastRowPerBar((cotHedgingActive ? hedgeCot : visCot).filter(inVisibleRange));
+  const cotHedgeByBar = cotHedgingActive && !isCard;
+  const hedgeCot = cotHedgingActive && isCard ? trailingCotWindow(cot, chartState.range) : [];
+  const cotBars = lastRowPerBar(cotHedgeByBar
+    ? cotHedgeRows(cot, inVisibleRange, RANGE_DAYS[chartState.range])
+    : (cotHedgingActive ? hedgeCot : visCot).filter(inVisibleRange));
   let crosshairVolumePoints = [], crosshairOiPoints = [], crosshairCotPoints = [], crosshairSpreadPoints = [];
 
   // volumeTop/oiTop/cotTop/spreadTop are precomputed above via the running stack-cursor.
@@ -2534,12 +2622,14 @@ function loadChart(cfg, opts = {}) {
 
   // COT pane (report-dependent net position; cotTop precomputed via the stack-cursor)
   if (showCot && cotBars.length) {
-    const thresholdSource = cotHedgingActive ? hedgeCot : cotBars;
+    const thresholdSource = cotHedgingActive && isCard ? hedgeCot : cotBars;
     const cotVals = thresholdSource.map(cotValue).filter(v => v !== null && v !== undefined);
     // Midpoint of the window, through core.js — the same level the Weekly Outlook draws and
     // screener.py's cot_hedge signal reads.
     const lv = cotHedgeLevels(thresholdSource) || { min: -1, max: 1, threshold: 0 };
-    const cotMin = lv.min, cotMax = lv.max, cotThreshold = lv.threshold;
+    const mids = cotHedgeByBar ? cotBars.map(d => d.mid) : [lv.threshold];
+    const cotMin = Math.min(lv.min, ...mids), cotMax = Math.max(lv.max, ...mids);
+    const cotThreshold = mids[mids.length - 1];   // the newest bar's level, named on the axis
     const cotAbs = cotVals.length ? (Math.max(...cotVals.map(Math.abs)) || 1) : 1;
     const cotPad = Math.max(1, (cotMax - cotMin) * 0.08);
     // Without the midpoint read the pane runs from the smallest to the largest report, zero always
@@ -2568,22 +2658,27 @@ function loadChart(cfg, opts = {}) {
     cotBars.forEach((d, i) => {
       const net = cotValue(d);
       if (net === null || net === undefined) return;
-      const x = cotLayout.xs[i], y = cotY(net), h = Math.abs(y - cotMid);
-      const col = cotHedgingActive
-        ? (net >= cotThreshold ? cotUp : cotDown)
-        : (net >= 0 ? cotUp : cotDown);
+      const level = cotHedgeByBar ? d.mid : cotHedgingActive ? cotThreshold : 0;
+      const x = cotLayout.xs[i], y = cotY(net), base = cotY(level), h = Math.abs(y - base);
+      const col = net >= level ? cotUp : cotDown;
       crosshairCotPoints.push({ date: d.date, x, y, value: net, color: col });
-      bars2 += `<rect x="${(x-barW/2).toFixed(1)}" y="${Math.min(y,cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1,h).toFixed(1)}" fill="${col}" opacity="${isCard ? 0.7 : 0.85}" rx="1"/>`;
+      bars2 += `<rect x="${(x-barW/2).toFixed(1)}" y="${Math.min(y,base).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1,h).toFixed(1)}" fill="${col}" opacity="${isCard ? 0.7 : 0.85}" rx="1"/>`;
     });
     const upperLabel = cotHedgingActive ? cotMax : cotCeil;
     const lowerLabel = cotHedgingActive ? cotMin : cotFloor;
     const midLabel = cotHedgingActive ? `<text x="${W-padR+5}" y="${(cotMid+3).toFixed(1)}" font-size="10" fill="${isCard ? CHART_THEME.bull : CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(cotThreshold, cotAbs)}</text>` : '';
+    // The newest midpoint can sit near an end of the scale; that end then goes unnamed.
+    const endLabel = (v, y) => cotHedgeByBar && Math.abs(y - cotMid - 3) < 11 ? ''
+      : `<text x="${W-padR+5}" y="${y.toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(v, cotAbs)}</text>`;
+    const cotLine = cotHedgeByBar
+      ? cotHedgeLevelPath(cotLayout.xs, cotBars.map(d => cotY(d.mid)), Math.max(padL, cotLayout.xs[0] - barW), W - padR)
+      : `<line x1="${padL}" y1="${cotMid.toFixed(1)}" x2="${W-padR}" y2="${cotMid.toFixed(1)}" stroke="${cotHedgingActive ? CHART_THEME.bull : CHART_THEME.axis}" stroke-dasharray="4,3"/>`;
     cotSvg = `
-      <line x1="${padL}" y1="${cotMid.toFixed(1)}" x2="${W-padR}" y2="${cotMid.toFixed(1)}" stroke="${cotHedgingActive ? CHART_THEME.bull : CHART_THEME.axis}" stroke-dasharray="4,3"/>
+      ${cotLine}
       ${bars2}
-      <text x="${W-padR+5}" y="${(cotTop+8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(upperLabel, cotAbs)}</text>
+      ${endLabel(upperLabel, cotTop + 8)}
       ${midLabel}
-      <text x="${W-padR+5}" y="${(cotTop+cotH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(lowerLabel, cotAbs)}</text>`;
+      ${endLabel(lowerLabel, cotTop + cotH)}`;
   } else if (showCot) {
     cotSvg = `<text x="${padL}" y="${cotTop+cotH/2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No CFTC COT data in this range</text>`;
   }
@@ -2596,11 +2691,11 @@ function loadChart(cfg, opts = {}) {
     // spreadTop precomputed via the stack-cursor (stacks below COT / OI / Volume / price as present).
     // Settled EoD only: the pane ends at the last closed bar. No live/forming point is
     // appended (the price line keeps its live candle; the spread deliberately does not).
-    let spreadSeries = currentPairSpread(normalizeSpreadSeries(cfg.calendar_spread_series || []));
+    let spreadSeries = drawnSpreadSeries(cfg);
     spreadSeries = lastRowPerBar(spreadSeries.filter(inVisibleRange));
     if (spreadSeries.length) {
       // Only the pair trading today, its scale, colour by side of zero and labels:
-      // currentPairSpread / spreadPaneScale / spreadPaneSvg (next to normalizeSpreadSeries),
+      // drawnSpreadSeries / spreadPaneScale / spreadPaneSvg (next to normalizeSpreadSeries),
       // shared with the Weekly Outlook.
       const sp = spreadPaneScale(spreadSeries.map(d => d.spread), spreadTop, spreadH);
       crosshairSpreadPoints = spreadSeries.map(d => ({
@@ -2618,6 +2713,12 @@ function loadChart(cfg, opts = {}) {
   // The x labels sit below the last pane.
   const axisY = padT + priceH + panesH;
   const totalH = axisY + 22;
+
+  // The rolls, inside the spread pane only and only as far back as its line reaches.
+  const rollEdge = date => xForDate(date) - slot / 2;
+  const spreadRolls = showSpread && crosshairSpreadPoints.length
+    ? spreadRollsIn(cfg, new Date(crosshairSpreadPoints[0].date), lastDate) : [];
+  const spreadRollLines = spreadRollsSvg(spreadRolls, crosshairSpreadPoints, rollEdge, spreadTop, spreadTop + spreadH, padL, W - padR);
 
   // Period dividers (Charts tab "Dividers" toggle): full-height vertical lines at calendar
   // boundaries — a new MONTH on the Daily timeframe, a new YEAR on Weekly/Monthly/Quarterly.
@@ -2690,9 +2791,11 @@ function loadChart(cfg, opts = {}) {
   // for the midpoint read, the Term Structure's premium/discount for the spread's sign.
   const rangeShort = RANGE_SHORT[chartState.range] || String(chartState.range).toUpperCase();
   const cotHeading = cotHedgingActive
-    ? (isCard ? `COT HEDGING · ${cotLabel.toUpperCase()} · ${rangeShort} WINDOW` : `COT Hedging · ${cotLabel} · ${rangeShort} window`)
+    ? (isCard ? `COT HEDGING · ${cotLabel.toUpperCase()} · ${rangeShort} WINDOW` : `COT Hedging · ${cotLabel} · against its ${RANGE_WORDS[chartState.range]} midpoint`)
     : `COT · ${isCard ? cotLabel.toUpperCase() : cotLabel}`;
-  const spreadHeading = isCard ? 'CALENDAR SPREAD · FRONT − NEXT · ABOVE 0 = PREMIUM' : 'Calendar spread · front − next · above 0 = premium';
+  // On screen the pair is named: before the roll it was not the front and next month yet.
+  const spreadPair = crosshairSpreadPoints.length ? crosshairSpreadPoints[0].pair.replace('-', ' − ') : 'front − next';
+  const spreadHeading = isCard ? 'CALENDAR SPREAD · FRONT − NEXT · ABOVE 0 = PREMIUM' : `Calendar spread · ${spreadPair} · above 0 = premium${spreadRolls.some(r => r.expiry) ? SPREAD_EXPIRY_NOTE : ''}`;
 
   const panesSvg = showPanes ? `
         ${volumePaneSvg}
@@ -2730,7 +2833,7 @@ function loadChart(cfg, opts = {}) {
   const cotDot = color => `<span class="legend-dot" style="background:${color}"></span>`;
   const cotKey = !showCot ? []
     : cotHedgingActive
-      ? [`COT Hedging, last ${rangeShort}: ${cotDot(CHART_THEME.cotLong)} above the midpoint of that window ${cotDot(CHART_THEME.cotShort)} below it${chartState.range === '6m' ? ' (the Screener&rsquo;s window)' : '. The Screener&rsquo;s verdict reads 6M'}`]
+      ? [`COT Hedging: ${cotDot(CHART_THEME.cotLong)} above the midpoint of the ${rangeShort} up to each report ${cotDot(CHART_THEME.cotShort)} below it${chartState.range === '6m' ? ' (the Screener&rsquo;s window)' : '. The Screener&rsquo;s verdict reads 6M'}`]
       : [`COT: ${cotDot(CHART_THEME.cotLong)} net long ${cotDot(CHART_THEME.cotShort)} net short`];
   let closeLegend = '';
   if (chartSource.closeBasis === 'last') {
@@ -2783,7 +2886,7 @@ function loadChart(cfg, opts = {}) {
         ${roundLevels}
         ${rollLines}
         ${candles}${taOverlaySvg}${priceLine}${liveDot}
-        ${rollLabels}
+        ${rollLabels}${spreadRollLines}
         ${panesSvg}
         ${dividerLines}${dividerLabels}
         ${xLabels}
@@ -2935,36 +3038,6 @@ function bindChartWheelZoom(body, ctx) {
 }
 
 // Render toggle buttons
-// ── The panes, one control on both chart tabs ──
-// A row of checkboxes where the row has room for it, a "Panes" button with the same boxes in a
-// flyout where it does not (.panes-menu in styles.css, by container width). On a laptop the boxes
-// took a second control row, 53px off the price pane.
-let _panesMenuOpen = null;   // the tab whose flyout is open; kept over the redraw each box causes
-function panesMenuHtml(kind, boxes, count) {
-  const open = _panesMenuOpen === kind;
-  return `<div class="panes-menu${open ? ' open' : ''}" data-panes="${kind}">
-      <button type="button" class="panes-btn" data-focus-key="panes-btn" aria-expanded="${open}" onclick="togglePanesMenu('${kind}')">Panes<span class="panes-count">${count}</span><span aria-hidden="true">▾</span></button>
-      <div class="panes-list" role="group" aria-label="Panes">${boxes}</div>
-    </div>`;
-}
-function togglePanesMenu(kind, open = _panesMenuOpen !== kind) {
-  _panesMenuOpen = open ? kind : null;
-  document.querySelectorAll('.panes-menu').forEach(m => {
-    const on = m.dataset.panes === _panesMenuOpen;
-    m.classList.toggle('open', on);
-    m.querySelector('.panes-btn').setAttribute('aria-expanded', on);
-  });
-}
-document.addEventListener('mousedown', e => {
-  if (_panesMenuOpen && !e.target.closest('.panes-menu')) togglePanesMenu(_panesMenuOpen, false);
-});
-document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !_panesMenuOpen) return;
-  const btn = document.querySelector('.panes-menu.open .panes-btn');
-  togglePanesMenu(_panesMenuOpen, false);
-  if (btn) btn.focus();
-});
-
 function renderChartControls() {
   const iv = chartState.interval, rg = chartState.range;
   const hedgeSupported = rg === '6m' || rg === '12m';
@@ -2988,9 +3061,9 @@ function renderChartControls() {
     ? chartModeBtn('contract', chartState.contractLabel || chartState.contractSymbol)
     : '';
   const hedgeTitle = rg === '6m'
-    ? 'Colour each COT report against the midpoint of the last 6 months: green above, red below. The same read as the Screener&rsquo;s COT Hedging column'
+    ? 'Colour each COT report against the midpoint of the 6 months up to it: green above, red below. The same read as the Screener&rsquo;s COT Hedging column'
     : rg === '12m'
-      ? 'Colour each COT report against the midpoint of the last year: green above, red below. The Screener&rsquo;s COT Hedging column reads 6 months: switch to 6M for the same read'
+      ? 'Colour each COT report against the midpoint of the year up to it: green above, red below. The Screener&rsquo;s COT Hedging column reads 6 months: switch to 6M for the same read'
       : 'Needs the 6M or 1Y range';
   // Open Interest and COT are on until switched off (`undefined !== false`, as in loadChart).
   const showOi = chartState.showOi !== false, showCot = chartState.showCot !== false;
@@ -3013,14 +3086,13 @@ function renderChartControls() {
       <span class="ctrl-label">Range</span>
       <div class="ctrl-group" role="group" aria-label="Range">${rgBtn('6m','6M')}${rgBtn('12m','1Y')}${rgBtn('5y','5Y')}</div>
     </div>
-    <div class="chart-filter-group">${panesMenuHtml('overview',
+    <div class="panes-row" role="group" aria-label="Panes">${
       paneBox('showVolume', 'Volume', chartState.showVolume, 'Show or hide the volume pane')
       + paneBox('showOi', 'Open Interest', showOi, 'Show or hide the Open Interest pane (CFTC reports)')
       + paneBox('showCot', 'COT', showCot, 'Show or hide the COT net-position pane (CFTC reports)')
       + paneBox('showSpread', 'Spread', chartState.showSpread, SPREAD_TOGGLE_TITLE)
       + paneBox('showOiSeasonal', 'OI Seasonal', chartState.showOiSeasonal && showOi, OI_SEASONAL_TOGGLE_TITLE)
-      + paneBox('cotHedging', `COT Hedging ${hedgeSupported ? RANGE_SHORT[rg] : '(6M or 1Y)'}`, chartState.cotHedging && hedgeSupported && showCot, hedgeTitle, !hedgeSupported),
-      [chartState.showVolume, showOi, showCot, chartState.showSpread].filter(Boolean).length)}
+      + paneBox('cotHedging', `COT Hedging ${hedgeSupported ? RANGE_SHORT[rg] : '(6M or 1Y)'}`, chartState.cotHedging && hedgeSupported && showCot, hedgeTitle, !hedgeSupported)}
     </div>
   </div>`;
 }

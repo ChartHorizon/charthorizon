@@ -1298,6 +1298,13 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
 _mac_app_delegate = None   # strong ref: NSApplication.setDelegate_ does not retain it
 
 
+def _open_browser(url):
+    """Send the browser to the dashboard, without waiting: the port accepts connections from
+    the moment LocalServer is built, and a request that comes before serve_forever() is
+    answered as soon as it runs. On a thread, because webbrowser.open() can block."""
+    threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
+
+
 def _should_run_mac_app():
     """Whether to drive serving from a macOS Cocoa app loop (Dock icon + reopen
     handler). Frozen .app on darwin only; CHARTHORIZON_MAC_APP=1 forces it on for a
@@ -1315,7 +1322,7 @@ def _serve_with_mac_app(httpd, url):
         _run_mac_app(url, httpd)
     except Exception as e:                       # PyObjC missing / Cocoa failed
         warn(f"macOS app loop unavailable ({e}) — simple mode.")
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        _open_browser(url)
         try:
             server_thread.join()
         except KeyboardInterrupt:
@@ -1506,9 +1513,8 @@ def serve(open_browser=True):
         _serve_with_mac_app(httpd, url)
         return
 
-    # Open the browser after a short delay (not in headless mode).
     if open_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        _open_browser(url)
 
     try:
         httpd.serve_forever()

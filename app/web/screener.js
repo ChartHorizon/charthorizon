@@ -1157,68 +1157,61 @@ function wkDrawChart(el) {
     }
   }
 
-  // COT pane — the 6M Hedging Program, the read the block's own COT Hedging tag reports
-  // (screener.py `_screener_cot_hedge_signal`) and the pane the Futures tab draws with the
-  // program switched on. Until 2026-09-19 this pane drew the bare net around zero, which on a
-  // structurally one-sided market says the opposite of the tag above it: the pound's
-  // commercial net is long all year (a pane full of green) under a bearish Hedging tag, USDX's
-  // is short all year (all red) under a bullish one. See core.js for why the midpoint, not
-  // zero, is the line that moves.
+  // COT pane — the 6M Hedging Program over the whole chart, the read the block's own COT Hedging tag
+  // reports (screener.py `_screener_cot_hedge_signal`). Never the bare net around zero: on a
+  // structurally one-sided market that says the opposite of the tag above it (the pound's
+  // commercial net is long all year under a bearish tag, USDX's short all year under a bullish
+  // one). See core.js for why the midpoint, not zero, is the line that moves.
   //
-  // The window is the program's own trailing 6M, so it covers the right part of a chart whose
-  // price window is ~12M — deliberately: the midpoint, the scale and the colours only mean
-  // anything inside it, and the dashed level starts where it starts.
-  const cotValue = cotNetOf;   // core.js
+  // Every bar stands on the midpoint of the 6 months up to its OWN report (cotHedgeAt), so its
+  // colour is what the signal said that day, which is also what the 3/3 band above it was built
+  // from, and the newest bar is the tag. The dashed level therefore moves. Two other ways to draw
+  // this are wrong: only the newest 6 months leaves half the pane empty, and measuring the older
+  // bars against today's midpoint gives a third of them the other colour.
+  //
+  // The levels come from the full series, not from the part on screen: front-month mode can open on
+  // a contract's own listing, and a clipped window would stop agreeing with the tag.
   const cotLabel = (cotSeries[0] && (cotSeries[0].cot_label || cotSeries[0].cotLabel)) || 'Commercial Net';
   const cotTop = oiTop + oiH + gap;
   let cotSvg = '';
-  // The midpoint and the scale come from the WHOLE 6M window, the drawn bars from the part of
-  // it this chart shows — like chart.js. A block whose price window is shorter than 6 months
-  // (front-month mode opens on the contract's own listing) would otherwise take its level from
-  // a clipped window and stop agreeing with the tag: USDX's true 6M midpoint is -13.1K, the
-  // part visible above its Jun-10 listing gives -18K.
-  const hedgeAll = cotHedgeWindow(cotSeries, COT_HEDGE_WINDOW_DAYS);
-  const hedge = cotHedgeLevels(hedgeAll);
-  const hedgeRows = hedgeAll.filter(inVisibleRange);
-  const cotShown = !!hedge && hedgeRows.length > 0;
+  const hedgeBars = cotHedgeRows(cotSeries, inVisibleRange, COT_HEDGE_WINDOW_DAYS);
+  const cotShown = hedgeBars.length > 0;
   {
     if (cotShown) {
-      const cotPad = Math.max(1, (hedge.max - hedge.min) * 0.08);
-      const cotLo = hedge.min - cotPad, cotHi = hedge.max + cotPad, cotSpan = (cotHi - cotLo) || 1;
+      const cotVals = hedgeBars.flatMap(d => [cotNetOf(d), d.mid]);
+      const cotMin = Math.min(...cotVals), cotMax = Math.max(...cotVals);
+      const cotPad = Math.max(1, (cotMax - cotMin) * 0.08);
+      const cotLo = cotMin - cotPad, cotHi = cotMax + cotPad, cotSpan = (cotHi - cotLo) || 1;
       const cotY = v => cotTop + (1 - (v - cotLo) / cotSpan) * cotH;
-      const cotMid = cotY(hedge.threshold);
-      const cotRef = Math.max(Math.abs(hedge.min), Math.abs(hedge.max));   // one unit for the three labels
+      const cotRef = Math.max(Math.abs(cotMin), Math.abs(cotMax));   // one unit for the three labels
       // Same rule as the Futures pane (chart.js), through the same helper: every bar on its
       // report's collection date on the shared time axis — see cotBarLayout() in core.js.
-      const cotLayout = cotBarLayout(hedgeRows.map(d => xForDate(d.date)), plotW);
-      const barW = Math.max(1, Math.min(14, cotLayout.step * 0.55));
+      const { xs, step } = cotBarLayout(hedgeBars.map(d => xForDate(d.date)), plotW);
+      const barW = Math.max(1, Math.min(14, step * 0.55));
+      const level = cotHedgeLevelPath(xs, hedgeBars.map(d => cotY(d.mid)), Math.max(padL, xs[0] - barW), W - padR);
       let cbars = '';
-      hedgeRows.forEach((d, i) => {
-        const net = cotValue(d);
-        if (net === null || net === undefined) return;
-        const x = cotLayout.xs[i], y = cotY(net), h = Math.abs(y - cotMid);
-        cbars += `<rect x="${(x - barW / 2).toFixed(1)}" y="${Math.min(y, cotMid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${net >= hedge.threshold ? CHART_THEME.cotLong : CHART_THEME.cotShort}" opacity="0.85" rx="1"/>`;
+      hedgeBars.forEach((d, i) => {
+        const net = cotNetOf(d), x = xs[i], y = cotY(net), mid = cotY(d.mid);
+        cbars += `<rect x="${(x - barW / 2).toFixed(1)}" y="${Math.min(y, mid).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, Math.abs(y - mid)).toFixed(1)}" fill="${net >= d.mid ? CHART_THEME.cotLong : CHART_THEME.cotShort}" opacity="0.85" rx="1"/>`;
       });
-      // The level is drawn across the window only — that edge is what says where the program
-      // starts on a chart whose price window reaches further back.
-      const midX = Math.max(padL, cotLayout.xs[0] - barW);
-      cotSvg = `<line x1="${midX.toFixed(1)}" y1="${cotMid.toFixed(1)}" x2="${W - padR}" y2="${cotMid.toFixed(1)}" stroke="${CHART_THEME.bull}" stroke-dasharray="4,3"/>${cbars}`
-        + `<text x="${W - padR + 5}" y="${(cotTop + 8).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(hedge.max, cotRef)}</text>`
-        + `<text x="${W - padR + 5}" y="${(cotMid + 3).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(hedge.threshold, cotRef)}</text>`
-        + `<text x="${W - padR + 5}" y="${(cotTop + cotH).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(hedge.min, cotRef)}</text>`;
+      // Today's level is always named; an end of the scale it comes too close to is not.
+      const midNow = hedgeBars[hedgeBars.length - 1].mid, midY = cotY(midNow) + 3;
+      const cotAxis = (v, y) => `<text x="${W - padR + 5}" y="${y.toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(v, cotRef)}</text>`;
+      cotSvg = `${level}${cbars}${cotAxis(midNow, midY)}`
+        + [[cotMax, cotTop + 8], [cotMin, cotTop + cotH]].filter(([, y]) => Math.abs(y - midY) >= 11).map(([v, y]) => cotAxis(v, y)).join('');
     } else {
       cotSvg = `<text x="${padL}" y="${cotTop + cotH / 2}" font-size="11" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif" font-style="italic">No CFTC COT data in this range</text>`;
     }
   }
 
   // Calendar-spread pane (front − next; negative = contango). Only when data is there.
-  let spreadSeries = (typeof normalizeSpreadSeries === 'function') ? currentPairSpread(normalizeSpreadSeries(cfg.calendar_spread_series || [])) : [];
+  let spreadSeries = (typeof drawnSpreadSeries === 'function') ? drawnSpreadSeries(cfg) : [];
   spreadSeries = spreadSeries.filter(inVisibleRange);
   const spreadShown = spreadSeries.length > 0;
   const spreadTop = cotTop + cotH + gap;
-  let spreadSvg = '';
+  let spreadSvg = '', spreadNote = '';
   if (spreadShown) {
-    // The Futures pane's own drawing (chart.js: currentPairSpread / spreadPaneScale /
+    // The Futures pane's own drawing (chart.js: drawnSpreadSeries / spreadPaneScale /
     // spreadPaneSvg) — only the pair trading today, its scale, colour by side of zero and labels.
     const sp = spreadPaneScale(spreadSeries.map(d => d.spread), spreadTop, spreadH);
     const pts = spreadSeries.map(d => ({
@@ -1226,16 +1219,19 @@ function wkDrawChart(el) {
       pair: `${d.front_contract || ''}-${d.next_contract || ''}`
     })).sort((a, b) => a.x - b.x);
     spreadSvg = spreadPaneSvg(pts, sp, padL, W - padR, dec, W - 4);
+    const rolls = spreadRollsIn(cfg, new Date(pts[0].date), lastDate);
+    spreadNote = rolls.some(r => r.expiry) ? SPREAD_EXPIRY_NOTE : '';
+    spreadSvg += spreadRollsSvg(rolls, pts,
+      date => xForDate(date) - slot / 2, spreadTop, spreadTop + spreadH, padL, W - padR);
   }
 
   // Pane headings on the left (no toggle control in the Outlook, hence the labels).
   const paneLabel = (top, txt) => `<text x="${padL}" y="${(top - 6).toFixed(1)}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${txt}</text>`;
   // The COT heading names the cohort the series is actually about (`cot_label` — not every
-  // tracked book is the commercial one) and the program window, so the empty left of that
-  // pane reads as the window's edge rather than as missing data.
-  const cotHead = cotShown ? `COT Hedging · ${cotLabel} · 6-month window` : `COT · ${cotLabel}`;
+  // tracked book is the commercial one) and what the dashed level is.
+  const cotHead = cotShown ? `COT Hedging · ${cotLabel} · against its 6-month midpoint` : `COT · ${cotLabel}`;
   const paneHeads = paneLabel(volumeTop, 'Volume') + paneLabel(oiTop, 'Open Interest') + paneLabel(cotTop, cotHead)
-    + (spreadShown ? paneLabel(spreadTop, 'Calendar spread') : '');
+    + (spreadShown ? paneLabel(spreadTop, `Calendar spread${spreadNote}`) : '');
 
   // Bottom date axis below the last pane.
   const panesH = (volumeH + gap) + (oiH + gap) + (cotH + gap) + (spreadShown ? spreadH + gap : 0);

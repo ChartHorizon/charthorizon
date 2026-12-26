@@ -215,7 +215,9 @@ function cotBarLayout(xs, fallbackStep) {
 //
 // `cot_hedge` in screener.json is this same read at 182 days (`_screener_cot_hedge_signal`,
 // screener.py). Keep the two in step: the Futures/Charts pane may widen the window to the
-// selected 12M range, but anything reporting the screener's verdict draws the 6M one.
+// selected 12M range, but anything reporting the screener's verdict draws the 6M one. On screen
+// every bar is read against the window up to its own report (cotHedgeRows); an exported card has
+// one level for its whole window.
 //
 // Anchored on the series' OWN last report, never on today — a store that has not been
 // refreshed for a while is then read like a fresh one, the way the generator reads it.
@@ -233,8 +235,10 @@ function cotHedgeWindow(series, days) {
   if (!series || !series.length) return [];
   const last = new Date(series[series.length - 1].date);
   if (isNaN(last)) return [];
+  // In UTC, like the report dates themselves: 182 days are 26 weekly reports exactly, and counted
+  // in local time a change to or from summer time in between dropped the oldest one.
   const cutoff = new Date(last);
-  cutoff.setDate(cutoff.getDate() - (days || COT_HEDGE_WINDOW_DAYS));
+  cutoff.setUTCDate(cutoff.getUTCDate() - (days || COT_HEDGE_WINDOW_DAYS));
   return series.filter(d => { const dt = new Date(d.date); return dt >= cutoff && dt <= last; });
 }
 
@@ -245,6 +249,33 @@ function cotHedgeLevels(rows) {
   if (!vals.length) return null;
   const min = Math.min(...vals), max = Math.max(...vals);
   return { min, max, threshold: (min + max) / 2 };
+}
+
+// The levels report `i` was read against on its own day: the window ends at that report, not at
+// the newest one. A chart that reaches further back than the window needs this per bar. Against
+// today's midpoint a third of a year's reports take the other colour than the signal had then.
+function cotHedgeAt(series, i, days) {
+  return cotHedgeLevels(cotHedgeWindow(series.slice(0, i + 1), days));
+}
+
+// The reports `visible` lets through, each with the midpoint it was read against (`mid`). Pass the
+// full series: a clipped one would give the first bars a shorter window.
+function cotHedgeRows(series, visible, days) {
+  const rows = [];
+  series.forEach((row, i) => {
+    const net = cotNetOf(row);
+    if (net === null || net === undefined || !visible(row)) return;
+    rows.push({ ...row, mid: cotHedgeAt(series, i, days).threshold });
+  });
+  return rows;
+}
+
+// The dashed midpoint under those bars: it steps halfway between two reports, so every bar stands
+// on its own level, and runs on to the pane's edge at the newest one.
+function cotHedgeLevelPath(xs, ys, x0, x1) {
+  let d = `M${x0.toFixed(1)},${ys[0].toFixed(1)}`;
+  for (let i = 1; i < xs.length; i++) d += `H${((xs[i - 1] + xs[i]) / 2).toFixed(1)}V${ys[i].toFixed(1)}`;
+  return `<path d="${d}H${x1}" fill="none" stroke="${CHART_THEME.bull}" stroke-dasharray="4,3"/>`;
 }
 
 // The editable color tokens (order is only for robustness; UI groups live in settings.js).
@@ -466,7 +497,10 @@ function repaintOverviewThemed() {
   if (typeof chartState !== 'undefined' && chartState.key) {
     const meta = INDEX[chartState.key];
     const cat = meta && catCache[meta.slug];
-    if (cat && cat[chartState.key] && typeof loadChart === 'function') loadChart(cat[chartState.key]);
+    if (cat && cat[chartState.key] && typeof loadChart === 'function') {
+      loadChart(cat[chartState.key]);
+      renderCurveLine(cat[chartState.key], frontContractIndex(cat[chartState.key].contracts));   // its colors are baked in too
+    }
   }
   if (typeof renderFuturesHeat === 'function') renderFuturesHeat();
 }
