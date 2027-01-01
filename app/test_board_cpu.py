@@ -22,6 +22,7 @@ import unittest
 from unittest import mock
 
 import commodity_dashboard as cd
+import eod_store
 import fetch_yfinance as fy
 import fx_rates
 import screener
@@ -56,7 +57,7 @@ class _BoardBase(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(tmp.name)
         self.addCleanup(os.chdir, cwd)
-        for target, name, value in ((fx_rates, "fetch_fx_rates", lambda: {}),
+        for target, name, value in ((fx_rates, "fetch_fx_rates", lambda *_: {}),
                                     (fy, "_existing_seasonal_years", None),
                                     (cd, "_write_refresh_progress", lambda **kw: None)):
             p = mock.patch.object(target, name, value)
@@ -96,6 +97,42 @@ class BoardIndexTest(_BoardBase):
         config = json.loads(text[text.index("{"):text.rindex("}") + 1])
         self.assertEqual({k: v["ticker"] for k, v in config["index"].items()},
                          {k: COMMODITIES[k]["yf_root"] for k in KEYS})
+
+
+class SpreadArchiveReachTest(_BoardBase):
+    """The 3/3 log reads the days before the last roll from the SQLite archive, which holds
+    this run's rows too by then. A database that fails costs the reach, not the log."""
+
+    def _rolled(self):
+        entry = _entry("gold")
+        cc = entry["continuous_contract"]
+        cc["history"] = [r for r in cc["history"] if r["date"] <= "2024-08-30"]
+        self.days = [r["date"] for r in cc["history"][-10:]]
+        entry["cot_series"] = _cot_series(self.days[-1])
+
+        def rows(days, front, nxt):
+            return [{"date": d, "spread": -1.5, "front_contract": front, "next_contract": nxt}
+                    for d in days]
+        entry["calendar_spread_series"] = rows(self.days[6:], "GCZ24", "GCG25")
+        entry["spread_history"] = rows(self.days[3:], "GCQ24", "GCZ24")[:3]   # this run's
+        os.makedirs("ff_data")
+        with eod_store.connect(os.path.join("ff_data", "charthorizon.db")) as conn:
+            eod_store.write_spread_history(conn, "gold", rows(self.days[:3], "GCQ24", "GCZ24"))
+        return entry
+
+    def _first_start(self, entry):
+        with contextlib.redirect_stdout(io.StringIO()):
+            cd.generate_html({"gold": entry})
+        with open(os.path.join("ff_data", "three_three_log.json"), encoding="utf-8") as f:
+            return json.load(f)["gold"]["periods"][0]["start"]
+
+    def test_a_period_starts_before_the_roll(self):
+        self.assertEqual(self._first_start(self._rolled()), self.days[0])
+
+    def test_without_the_database_the_log_is_still_written(self):
+        entry = self._rolled()
+        with mock.patch.object(eod_store, "connect", side_effect=OSError("locked")):
+            self.assertEqual(self._first_start(entry), self.days[6])
 
 
 class SeasonalCurvesOnceTest(_BoardBase):

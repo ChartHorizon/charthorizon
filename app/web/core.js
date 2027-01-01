@@ -630,6 +630,7 @@ function switchPage(page) {
   }
   const activeP = PAGES.find(p => p.id === target);
   if (activeP && activeP.load) activeP.load();
+  reportActiveMarkets();              // Macro Shift has three of its own
   if (target === 'overview' && _overviewMarketDirty) {
     // A market picked on Seasonals or Charts while this tab was hidden. This supersedes the
     // other two flags: switchCommodity() re-establishes the chart from the category and
@@ -803,9 +804,9 @@ function parseBoardDay(value) {
   if (m && m[1] in _BOARD_MONTHS) return new Date(+m[3], _BOARD_MONTHS[m[1]], +m[2]);
   return null;
 }
-// Is this bar still trading? `__live` alone does not say so: out of session the live quote is the
-// settled day's last print, spliced over that day's bar under the same flag (a Sunday showed "Live"
-// over Friday's candle). Only a bar past the board's settled session is still forming.
+// Is this bar still trading? `__live` alone does not say so: on a series that ends before the
+// board's settled session, the quote can be that session's last print under the same flag (a Sunday
+// showed "Live" over Friday's candle). Only a bar past the settled session is still forming.
 function isFormingBar(bar) {
   if (!bar || !bar.__live) return false;
   const day = parseBoardDay(bar.date);
@@ -959,7 +960,37 @@ function setActiveMarket(key) {
   if (!INDEX[key] || key === currentKey) return;
   currentKey = key;
   try { localStorage.setItem(LAST_MARKET_KEY, key); } catch (e) {}
+  reportActiveMarkets();
   _overviewMarketDirty = true;
+}
+
+// What the open tab is about: the selected market, or the three Macro Shift compares.
+function marketsOnScreen() {
+  const keys = activePage() === 'smt' ? [smtState.a, smtState.b, smtState.c] : [currentKey];
+  return [...new Set(keys)].filter(key => INDEX[key]);
+}
+
+// The local server keeps them in a file (start.py record_active_markets), because a background
+// refresh fetches the markets on screen before every other one, and a warm start kicks its refresh
+// before this page exists. Called wherever they change, sent once per change and after the task
+// that changed them: a start draws the selected market and then reopens the last tab, and two
+// requests could arrive the other way round. Never in card mode, which shows the market it exports,
+// nor from a browser a script drives, and never the default market of a browser profile that has
+// picked none (boot.js): none of these is a selection, and each would replace the one that is.
+let _reportedMarkets = '', _reportTimer = null;
+function reportActiveMarkets() {
+  if (_isCardMode() || navigator.webdriver) return;
+  clearTimeout(_reportTimer);
+  _reportTimer = setTimeout(() => {
+    const keys = marketsOnScreen(), stamp = keys.join();
+    if (!stamp || stamp === _reportedMarkets) return;
+    _reportedMarkets = stamp;
+    fetch('/api/active-market', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys }),
+    }).catch(() => {});      // only the order of the next refresh depends on it
+  }, 0);
 }
 
 function activeMarketKey(context = activePage()) {

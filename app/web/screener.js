@@ -119,16 +119,23 @@ function setScreenerWeek(sel) {
   if (typeof restartLiveLayer === 'function') restartLiveLayer();   // re-resolve live 3/3 charts
 }
 
+// Neither view shows while the running update can still change its signals (signals.js): a bar with
+// the update's progress takes their place, and setSignalStatus() comes back here when they are final.
 function applyScreenerView() {
-  const isWeekly = screenerView === 'weekly';
-  document.getElementById('screenerDaily')?.toggleAttribute('hidden', isWeekly);
-  document.getElementById('screenerWeekly')?.toggleAttribute('hidden', !isWeekly);
+  const isWeekly = screenerView === 'weekly', locked = signalsLocked();
+  document.getElementById('screenerDaily')?.toggleAttribute('hidden', locked || isWeekly);
+  document.getElementById('screenerWeekly')?.toggleAttribute('hidden', locked || !isWeekly);
+  const signals = document.getElementById('screenerSignals');
+  if (signals) signals.innerHTML = locked ? signalsPanelHtml() : signalsNoteHtml();
   // Daily-only controls (search + category) are hidden in the weekly report.
   const dailyCtrls = document.getElementById('screenerDailyControls');
-  if (dailyCtrls) dailyCtrls.style.display = isWeekly ? 'none' : '';
+  if (dailyCtrls) dailyCtrls.style.display = locked || isWeekly ? 'none' : '';
   document.querySelectorAll('#screenerViews .screener-view-tab').forEach(b =>
     b.classList.toggle('on', b.dataset.view === screenerView));
-  if (isWeekly) renderWeeklyOutlook();
+  if (locked) {
+    const weekly = document.getElementById('screenerWeeklyBody');
+    if (weekly) weekly.innerHTML = '';      // or the live overlay goes on drawing its hidden charts
+  } else if (isWeekly) renderWeeklyOutlook();
   else renderScreener();
   // Live 3/3 charts only in the Weekly Outlook; restart re-reads the active page mode.
   if (typeof restartLiveLayer === 'function') restartLiveLayer();
@@ -276,7 +283,7 @@ function screenerAddAllVisible() {
 
 function renderScreener() {
   const body = document.getElementById('screenerBody');
-  if (!body || !screenerData) return;
+  if (!body || !screenerData || signalsLocked()) return;
   renderScreenerFilters();
 
   const rows = filteredScreenerRows();
@@ -347,14 +354,17 @@ function renderScreener() {
     return `<td class="screener-star"><button type="button" class="wl-star${inWatch ? ' on' : ''}" data-focus-key="star-${r.key}" aria-pressed="${inWatch}" aria-label="Watchlist: ${esc(r.display_name || r.key)}" onclick="screenerToggleWatch('${r.key}', event)" title="${inWatch ? 'Remove from watchlist' : 'Add to watchlist'}">${inWatch ? '★' : '☆'}</button></td>`;
   };
 
-  const fullSet = new Set(screenerGrouped ? rows.filter(r => Math.abs(setupScore(r)) === 3) : []);
+  // "Today" holds for the markets at the board's session; one behind it stays in its category, dated.
+  const fullSet = new Set(screenerGrouped ? rows.filter(r => Math.abs(setupScore(r)) === 3 && !signalRowBehind(r)) : []);
+  const behindTag = r => (!signalRowBehind(r) ? ''
+    : `<span class="row-day" title="The newest session of this market is not in yet; its signals are from ${esc(fmtSettleDay(parseBoardDay(r.as_of)))}">${signalDayNote(r)}</span>`);
   const rowHtml = r => {
       const s = setupScore(r), q = marketQuote(r.key);
       const full = Math.abs(s) === 3 ? (s > 0 ? ' setup-full-bull' : ' setup-full-bear') : '';
       const catTag = screenerGrouped && !fullSet.has(r) ? '' : `<span class="screener-cat-tag">${esc(r.category || '')}</span>`;
       return `<tr class="screener-row${full}" tabindex="0" data-focus-key="row-${r.key}" onclick="openScreenerMarket('${r.key}')">
         ${starCell(r)}
-        <td><span class="screener-name">${esc(r.display_name || r.key)}</span>${catTag}</td>
+        <td><span class="screener-name">${esc(r.display_name || r.key)}</span>${behindTag(r)}${catTag}</td>
         <td>${setupBadge(r)}</td>
         <td>${seasonalBadge(r)}</td>
         <td>${sigBadge(r.cot_hedge)}</td>
@@ -364,7 +374,7 @@ function renderScreener() {
       </tr>`;
   };
   const bodyHtml = screenerGrouped
-    ? (fullSet.size ? `<tr class="screener-cat-head screener-full-head"><td colspan="8">All three signals agree today (${fullSet.size})</td></tr>`
+    ? (fullSet.size ? `<tr class="screener-cat-head screener-full-head"><td colspan="8">All three signals agree ${signalsGate().behind ? 'as of ' + signalDayNote(null) : 'today'} (${fullSet.size})</td></tr>`
         + [...natural.keys()].filter(r => fullSet.has(r)).map(rowHtml).join('') : '')
       + cats.map(cat => [cat, groups[cat].filter(r => !fullSet.has(r))]).filter(([, list]) => list.length)
         .map(([cat, list]) => `<tr class="screener-cat-head"><td colspan="8">${catIcon(cat)}${esc(cat)}</td></tr>`
@@ -602,7 +612,7 @@ function wkBlock(r, setup, withChart) {
       <div class="wk-band">
         <div class="wk-band-top">
           <div class="wk-block-id" role="button" tabindex="0" onclick="openScreenerMarket('${r.key}')">
-            <span class="wk-block-name">${esc(r.display_name || r.key)}</span>
+            <span class="wk-block-name">${esc(r.display_name || r.key)}</span>${signalRowBehind(r) ? `<span class="row-day" title="The newest session of this market is not in yet">${signalDayNote(r)}</span>` : ''}
           </div>
           <div class="wk-band-meta">${meta}</div>
         </div>
@@ -685,7 +695,7 @@ function weeklyOutlookSetups() {
 
 function renderWeeklyOutlook() {
   const body = document.getElementById('screenerWeeklyBody');
-  if (!body || !screenerData) return;
+  if (!body || !screenerData || signalsLocked()) return;
 
   // The header stat line reads the 3/3 period log (also used by the charts). If it
   // hasn't loaded yet, fetch it and re-render once it lands so "Active / since / runway"
@@ -929,19 +939,15 @@ function wkDrawChart(el) {
   // injectLivePoint. Never persisted; a reload / the board refresh replaces it.
   const cont = (typeof getContinuousContract === 'function') ? (getContinuousContract(cfg) || {}) : (cfg.continuous_contract || {});
   const liveSym = wkLiveSymbol(cfg);   // the same symbol live.js polls for this chart
-  const lq = (typeof liveQuoteFor === 'function') ? liveQuoteFor(liveSym, all) : null;   // null when stale (chart.js)
+  const lq = (typeof liveQuoteFor === 'function') ? liveQuoteFor(liveSym, all) : null;   // only a session past the last bar (chart.js)
   const liveReady = !!(lq && Number.isFinite(lq.price) && lq.day);
   // Whether THIS live-layer session has confirmed a tick for liveSym (live.js owns the set,
   // reset on every (re)start). Drives the hint + dot so they survive a persisted `liveQuotes`:
   // unconfirmed -> show "Loading live…", confirmed -> hide hint and light the pulsing dot.
   const liveSeen = (typeof liveConfirmed === 'function') ? liveConfirmed(liveSym) : liveReady;
   if (liveReady) {
-    // Real live candle from the still-forming bar's intraday OHLC (shared with chart.js);
-    // falls back to a flat point when Yahoo omits open/high/low.
-    const lb = bars[bars.length - 1];
-    const pt = { date: lq.day, ...liveBarOHLC(lq, lb), __live: true };
-    bars = (lb && String(lb.date).slice(0, 10) === String(lq.day).slice(0, 10))
-      ? bars.slice(0, -1).concat(pt) : bars.concat(pt);
+    // Real live candle from the still-forming bar's intraday OHLC (shared with chart.js).
+    bars = bars.concat({ date: lq.day, ...liveBarOHLC(lq), __live: true });
   }
   // "Loading live…" hint in the block head until the first tick lands; once it has, the badge
   // is cleared and the provisional candle carries the pulsing live dot (built below) instead.

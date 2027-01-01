@@ -110,6 +110,8 @@ def rebuild(symbol, daily, hourly):
     for i, day in enumerate(days):
         if day < since or day not in ranges:
             continue
+        if opens[i] == highs[i] == lows[i] == 0:
+            continue            # not filled in yet: the callers drop it, and its 0 is no low
         first, high, low = ranges[day]
         if highs[i] - lows[i] < MIN_SHARE * (high - low):
             opens[i], highs[i], lows[i] = first, max(high, highs[i]), min(low, lows[i])

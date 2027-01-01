@@ -576,7 +576,7 @@ class _FirstPassBase(_FrontsBase):
 
     def setUp(self):
         super().setUp()
-        for target, name, value in ((fx_rates, "fetch_fx_rates", lambda: {}),
+        for target, name, value in ((fx_rates, "fetch_fx_rates", lambda *_: {}),
                                     (fy, "_existing_seasonal_years", None)):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -679,7 +679,7 @@ class FirstPassBoardTest(_FirstPassBase):
         fresh = {"USD": 4.25}
         with mock.patch.object(fx_rates, "fetch_fx_rates", return_value=fresh) as complete:
             self.generate(dataset)                            # the complete run asks as before
-        complete.assert_called_once_with()
+        complete.assert_called_once_with(previous)            # and says what is stored
         self.assertEqual(read_config()["fxRates"], fresh)
 
     def test_first_pass_price_history_is_cleaned_like_the_complete_run(self):
@@ -923,10 +923,8 @@ STORED_SEASONAL_CLOSE = 9.25
 STORED_TOTAL_VOLUME = 60000
 
 
-class WarmFirstPassTest(_FirstPassBase):
-    """Every background refresh writes a first pass, and on a warm start it lands on the
-    open page over a complete board from the previous run. It must put the front months
-    on that board without making any of the rest worse until phase 2 replaces it."""
+class _StoredBoardBase(_FirstPassBase):
+    """_FirstPassBase over a complete board from a previous run, i.e. a warm start."""
 
     def stored_board(self, volume_end):
         """The previous run's complete board, on disk: six priced contracts, a spread,
@@ -976,6 +974,12 @@ class WarmFirstPassTest(_FirstPassBase):
 
     def total_volume(self, key):
         return self.written()[key]["continuous_contract"]["total_volume_series"]
+
+
+class WarmFirstPassTest(_StoredBoardBase):
+    """Every background refresh writes a first pass, and on a warm start it lands on the
+    open page over a complete board from the previous run. It must put the front months
+    on that board without making any of the rest worse until phase 2 replaces it."""
 
     def test_warm_first_pass_reuses_the_stored_seasonal_history(self):
         # The seasonal `max` is fetched once a year. A warm first pass must not fetch it 39
@@ -1056,8 +1060,10 @@ class RunGeneratorTest(unittest.TestCase):
     def test_first_pass_flag_wires_the_hook(self):
         calls = []
 
-        def gather(count=6, on_first_pass=None, fresh=False):
+        def gather(count=6, on_first_pass=None, fresh=False, on_focus=None):
             calls.append(("gather", count, on_first_pass is not None))
+            # The selected market goes first for an open page only, like the first pass.
+            self.assertEqual(on_focus is not None, on_first_pass is not None)
             if on_first_pass is not None:
                 on_first_pass({"first": True})
             return {"full": True}
@@ -1076,7 +1082,7 @@ class RunGeneratorTest(unittest.TestCase):
     def test_fresh_flag_reaches_gather(self):
         seen = []
 
-        def gather(count=6, on_first_pass=None, fresh=False):
+        def gather(count=6, on_first_pass=None, fresh=False, on_focus=None):
             seen.append(fresh)
             return {}
         with mock.patch.object(cd, "gather_commodity_data", gather), \

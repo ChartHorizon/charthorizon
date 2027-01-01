@@ -41,10 +41,10 @@ if (_cardKey === 'fx') {
   // only). Without the flags both stay ON (3/3 posts, unchanged).
   chartState.cotHedging = _q.get('hedge') !== '0';
   // range=6m -> put the card on the 6-month window. The overlay is RANGE-relative
-  // (chart.js: trailingCotWindow(cot, chartState.range), RANGE_DAYS['6m'] === 182), and
+  // (chart.js: cotHedgeRows, one window per report; RANGE_DAYS['6m'] === 182), and
   // 182 days is exactly the window screener.py draws its cot_hedge verdict from. So the
   // default 12M card draws a DIFFERENT midpoint than the one the verdict means — and
-  // labels itself "COT HEDGING · … · 1Y WINDOW". For a post about the 6-month program that is a
+  // labels itself "COT Hedging · … · against its 1-year midpoint". For a post about the 6-month program that is a
   // visible contradiction, hence the flag. Only '6m'/'12m' are allowed: on any other
   // range chart.js does not draw the overlay at all, so a card with hedge=1&range=5y
   // would silently be a card without a program.
@@ -70,7 +70,11 @@ if (_cardKey === 'fx') {
   // the default one and reveal on a chart the user is not looking at.
   try {
     const _lastMarket = localStorage.getItem(LAST_MARKET_KEY);
-    if (_lastMarket && INDEX[_lastMarket]) currentKey = _lastMarket;
+    if (_lastMarket && INDEX[_lastMarket]) {
+      currentKey = _lastMarket;         // reported by switchCommodity() and switchPage() below
+    } else {
+      _reportedMarkets = currentKey;    // the default, not a selection (core.js reportActiveMarkets)
+    }
   } catch (e) {}
   bootWarmup();
   switchCommodity(currentKey);

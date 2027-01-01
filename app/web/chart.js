@@ -873,11 +873,11 @@ function refitOverviewChart() {
 
 // A contract count on a pane's axis, in the unit its largest value asks for: millions from one
 // million (as the crosshair writes them), thousands, and whole contracts for a thin market, whose
-// "0K" said nothing. The cards keep thousands throughout.
+// "0K" said nothing.
 function fmtPaneAxis(v, ref) {
   const max = Math.abs(ref);
-  if (v === 0 && !_isCardMode()) return '0';
-  if (_isCardMode() || (max < 1e6 && max >= 1e4)) return `${(v / 1000).toFixed(0)}K`;
+  if (v === 0) return '0';
+  if (max < 1e6 && max >= 1e4) return `${(v / 1000).toFixed(0)}K`;
   if (max >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
   return Math.round(v).toLocaleString('en-US');
 }
@@ -1360,10 +1360,10 @@ function currentPairSpread(series) {
 
 // The points the pane draws: the current pair since it became front/next, and before that the
 // same pair while it was not yet (`calendar_spread_lead_in`), so a fresh roll no longer opens on
-// a single point. Only the pane reads those days: the term-structure signal, the 3/3 band and
-// the exported cards take `calendar_spread_series`, the front pair of each day.
+// a single point. Only the pane reads those days, on screen and on an exported card alike: the
+// term-structure signal and the 3/3 band take `calendar_spread_series`, the front pair of each day.
 function drawnSpreadSeries(cfg) {
-  const leadIn = _isCardMode() ? [] : (cfg.calendar_spread_lead_in || []);
+  const leadIn = cfg.calendar_spread_lead_in || [];
   return currentPairSpread(normalizeSpreadSeries(leadIn.concat(cfg.calendar_spread_series || [])));
 }
 
@@ -1373,9 +1373,7 @@ function drawnSpreadSeries(cfg) {
 //   {date, label: "U26", expiry}          an older month whose roll day is not on file: its
 //                                         scheduled expiry (`roll_dates`), the latest day it can
 //                                         have rolled. Drawn fainter, never called a roll.
-// Never on cards.
 function spreadRollsIn(cfg, firstDate, lastDate) {
-  if (_isCardMode()) return [];
   const month = code => code.slice(-2) + code.slice(-3, -2);   // ZCH27 / H27 -> 27H, sorts by date
   const known = (cfg.calendar_spread_rolls || []).map(r => (
     { date: r.date, month: month(r.front_contract), label: `Roll ${fmtAxisDate(r.date).slice(0, 6)}` }));
@@ -1969,18 +1967,11 @@ function bindChartCrosshair(wrap, cfg) {
 // omits falls back to the last price, then high/low are clamped so low <= open,close <= high:
 // a degenerate or missing-OHLC tick still paints a thin valid candle, never an inverted one.
 // Shared by the Futures, Macro Shift (smt.js) and Screener (screener.js) live overlays.
-// `settled` is the last settled bar. When the quote is dated on that very session, it only adds
-// to the bar: after the close it can carry no more than the session's last minutes.
-function liveBarOHLC(lp, settled) {
+function liveBarOHLC(lp) {
   const p = lp.price;
-  let o = Number.isFinite(lp.open) ? lp.open : p;
-  let hi = Number.isFinite(lp.high) ? lp.high : p;
-  let lo = Number.isFinite(lp.low) ? lp.low : p;
-  if (settled && String(settled.date).slice(0, 10) === String(lp.day).slice(0, 10)) {
-    o = settled.open;
-    hi = Math.max(hi, settled.high);
-    lo = Math.min(lo, settled.low);
-  }
+  const o = Number.isFinite(lp.open) ? lp.open : p;
+  const hi = Number.isFinite(lp.high) ? lp.high : p;
+  const lo = Number.isFinite(lp.low) ? lp.low : p;
   return { open: o, high: Math.max(hi, o, p), low: Math.min(lo, o, p), close: p };
 }
 
@@ -1994,34 +1985,33 @@ function liveDotSvg(x, y, cls = 'chart-live-dot') {
 }
 
 // The live quote worth splicing onto `history` — the DAILY series it would extend, before any
-// aggregation — or null. A quote dated before that series' last bar is not today's forming bar:
-// a contract that did not trade reports its last TRADE day (PLU26 on 2026-09-11 quoted 09-09 at
-// 1904.5 after settling at 1797.1 on 09-10), and splicing it appended a stale bar behind the
-// settled one. Shared by loadChart, smt.js and the Weekly Outlook (screener.js).
+// aggregation — or null. Only a session past that series' last bar is still forming:
+//   - dated before it, the contract did not trade and reports its last TRADE day (PLU26 on
+//     2026-09-11 quoted 09-09 at 1904.5 after settling at 1797.1 on 09-10)
+//   - dated on it, the session is over and drawn. The quote is its last trade, not the settlement:
+//     spliced in, it put 3588.9 under "Settled Thu, Dec 31" where gold had settled at 3596.7
+// Nor does a price without high and low make a candle: once a session is over Yahoo can clear them
+// (every CME contract on the evening of 2026-12-31), and the price alone is a flat dash.
+// Shared by loadChart, smt.js and the Weekly Outlook (screener.js).
 function liveQuoteFor(symbol, history) {
   if (typeof liveQuotes !== 'object' || !liveQuotes) return null;
   const lp = symbol && liveQuotes[symbol];
   if (!lp || !Number.isFinite(lp.price) || !lp.day) return null;
   const rows = history || [];
   const last = rows[rows.length - 1];
-  if (last && String(lp.day).slice(0, 10) < String(last.date).slice(0, 10)) return null;
-  return lp;
+  if (last && String(lp.day).slice(0, 10) <= String(last.date).slice(0, 10)) return null;
+  return Number.isFinite(lp.high) && Number.isFinite(lp.low) ? lp : null;
 }
 
 // `interval` defaults to the drawn timeframe; the chart head passes 'daily' to read the day's own change.
 function injectLivePoint(bars, symbol, history, interval = chartState.interval) {
   if (!bars || !bars.length) return bars;
   if (document.body.classList.contains('card-mode')) return bars;
-  const daily = history || bars;
-  const lp = liveQuoteFor(symbol, daily);
+  const lp = liveQuoteFor(symbol, history || bars);
   if (!lp) return bars;
-  // After the close Yahoo's quote carries the settle. A session already drawn on its last trade
-  // is over, so the quote has nothing to add to it and would only put the settle back.
-  const tail = daily[daily.length - 1];
-  if (tail && tail.__lastTrade && String(tail.date).slice(0, 10) === String(lp.day).slice(0, 10)) return bars;
 
   const out = bars.slice();
-  const c = liveBarOHLC(lp, tail);       // real candle: {open, high, low, close}, missing legs filled
+  const c = liveBarOHLC(lp);             // real candle: {open, high, low, close}, a missing open filled
   const p = c.close;
   const last = out[out.length - 1];
 
@@ -2047,9 +2037,7 @@ function injectLivePoint(bars, symbol, history, interval = chartState.interval) 
     return out;
   }
 
-  const pt = { date: lp.day, ...c, volume: null, __live: true };
-  if (last && String(last.date).slice(0, 10) === String(lp.day).slice(0, 10)) out[out.length - 1] = pt;
-  else out.push(pt);
+  out.push({ date: lp.day, ...c, volume: null, __live: true });
   return out;
 }
 
@@ -2077,7 +2065,7 @@ function loadChart(cfg, opts = {}) {
   const body = document.getElementById(bodyId);
   const chartSource = getActiveChartSource(cfg);
   const fullHist = chartSource.history || [];
-  const isCard = _isCardMode();   // exported cards keep their geometry and their labels
+  const isCard = _isCardMode();   // exported cards keep their geometry; the panes read as on screen
   const restoreFocus = keepFocusIn(body);   // the controls live in this body and are redrawn with it
   const symEl = document.getElementById(symId);
   if (symEl) {
@@ -2430,18 +2418,12 @@ function loadChart(cfg, opts = {}) {
   const cotValue = cotNetOf;   // core.js — the one definition, shared with the Weekly Outlook
   const cotHedgingActive = chartState.cotHedging && (chartState.range === '6m' || chartState.range === '12m');
   // The program window is the selected range here (6M or 12M); the Weekly Outlook always takes the
-  // 6M of the screener's COT Hedging column. On screen every bar is read against the window up to
-  // its own report (cotHedgeRows in core.js), like the Outlook's, so a bar's colour is what the
-  // program said that day. A card keeps one level for its whole window.
-  function trailingCotWindow(series, range) {
-    if (!series.length || (range !== '6m' && range !== '12m')) return [];
-    return cotHedgeWindow(series, RANGE_DAYS[range] || 365);
-  }
-  const cotHedgeByBar = cotHedgingActive && !isCard;
-  const hedgeCot = cotHedgingActive && isCard ? trailingCotWindow(cot, chartState.range) : [];
-  const cotBars = lastRowPerBar(cotHedgeByBar
+  // 6M of the screener's COT Hedging column. Every bar is read against the window up to its own
+  // report (cotHedgeRows in core.js), like the Outlook's, so a bar's colour is what the program
+  // said that day.
+  const cotBars = lastRowPerBar(cotHedgingActive
     ? cotHedgeRows(cot, inVisibleRange, RANGE_DAYS[chartState.range])
-    : (cotHedgingActive ? hedgeCot : visCot).filter(inVisibleRange));
+    : visCot);
   let crosshairVolumePoints = [], crosshairOiPoints = [], crosshairCotPoints = [], crosshairSpreadPoints = [];
 
   // volumeTop/oiTop/cotTop/spreadTop are precomputed above via the running stack-cursor.
@@ -2629,21 +2611,19 @@ function loadChart(cfg, opts = {}) {
 
   // COT pane (report-dependent net position; cotTop precomputed via the stack-cursor)
   if (showCot && cotBars.length) {
-    const thresholdSource = cotHedgingActive && isCard ? hedgeCot : cotBars;
-    const cotVals = thresholdSource.map(cotValue).filter(v => v !== null && v !== undefined);
+    const cotVals = cotBars.map(cotValue).filter(v => v !== null && v !== undefined);
     // Midpoint of the window, through core.js — the same level the Weekly Outlook draws and
     // screener.py's cot_hedge signal reads.
-    const lv = cotHedgeLevels(thresholdSource) || { min: -1, max: 1, threshold: 0 };
-    const mids = cotHedgeByBar ? cotBars.map(d => d.mid) : [lv.threshold];
+    const lv = cotHedgeLevels(cotBars) || { min: -1, max: 1, threshold: 0 };
+    const mids = cotHedgingActive ? cotBars.map(d => d.mid) : [lv.threshold];
     const cotMin = Math.min(lv.min, ...mids), cotMax = Math.max(lv.max, ...mids);
     const cotThreshold = mids[mids.length - 1];   // the newest bar's level, named on the axis
     const cotAbs = cotVals.length ? (Math.max(...cotVals.map(Math.abs)) || 1) : 1;
     const cotPad = Math.max(1, (cotMax - cotMin) * 0.08);
     // Without the midpoint read the pane runs from the smallest to the largest report, zero always
-    // on it: the symmetric scale left half the pane empty for every cohort that never changes
-    // sides. The cards keep the symmetric one.
-    const cotFloor = isCard ? -cotAbs : Math.min(0, ...cotVals);
-    const cotCeil = isCard ? cotAbs : (Math.max(0, ...cotVals) || (cotFloor < 0 ? 0 : 1));
+    // on it: a symmetric scale left half the pane empty for every cohort that never changes sides.
+    const cotFloor = Math.min(0, ...cotVals);
+    const cotCeil = Math.max(0, ...cotVals) || (cotFloor < 0 ? 0 : 1);
     const cotLo = cotHedgingActive ? cotMin - cotPad : cotFloor;
     const cotHi = cotHedgingActive ? cotMax + cotPad : cotCeil;
     const cotSpan = (cotHi - cotLo) || 1;
@@ -2665,7 +2645,7 @@ function loadChart(cfg, opts = {}) {
     cotBars.forEach((d, i) => {
       const net = cotValue(d);
       if (net === null || net === undefined) return;
-      const level = cotHedgeByBar ? d.mid : cotHedgingActive ? cotThreshold : 0;
+      const level = cotHedgingActive ? d.mid : 0;
       const x = cotLayout.xs[i], y = cotY(net), base = cotY(level), h = Math.abs(y - base);
       const col = net >= level ? cotUp : cotDown;
       crosshairCotPoints.push({ date: d.date, x, y, value: net, color: col });
@@ -2673,13 +2653,13 @@ function loadChart(cfg, opts = {}) {
     });
     const upperLabel = cotHedgingActive ? cotMax : cotCeil;
     const lowerLabel = cotHedgingActive ? cotMin : cotFloor;
-    const midLabel = cotHedgingActive ? `<text x="${W-padR+5}" y="${(cotMid+3).toFixed(1)}" font-size="10" fill="${isCard ? CHART_THEME.bull : CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(cotThreshold, cotAbs)}</text>` : '';
+    const midLabel = cotHedgingActive ? `<text x="${W-padR+5}" y="${(cotMid+3).toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(cotThreshold, cotAbs)}</text>` : '';
     // The newest midpoint can sit near an end of the scale; that end then goes unnamed.
-    const endLabel = (v, y) => cotHedgeByBar && Math.abs(y - cotMid - 3) < 11 ? ''
+    const endLabel = (v, y) => cotHedgingActive && Math.abs(y - cotMid - 3) < 11 ? ''
       : `<text x="${W-padR+5}" y="${y.toFixed(1)}" font-size="10" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${fmtPaneAxis(v, cotAbs)}</text>`;
-    const cotLine = cotHedgeByBar
+    const cotLine = cotHedgingActive
       ? cotHedgeLevelPath(cotLayout.xs, cotBars.map(d => cotY(d.mid)), Math.max(padL, cotLayout.xs[0] - barW), W - padR)
-      : `<line x1="${padL}" y1="${cotMid.toFixed(1)}" x2="${W-padR}" y2="${cotMid.toFixed(1)}" stroke="${cotHedgingActive ? CHART_THEME.bull : CHART_THEME.axis}" stroke-dasharray="4,3"/>`;
+      : `<line x1="${padL}" y1="${cotMid.toFixed(1)}" x2="${W-padR}" y2="${cotMid.toFixed(1)}" stroke="${CHART_THEME.axis}" stroke-dasharray="4,3"/>`;
     cotSvg = `
       ${cotLine}
       ${bars2}
@@ -2761,14 +2741,10 @@ function loadChart(cfg, opts = {}) {
   const rangeLabel = { '6m':'6 Months', '12m':'12 Months', '5y':'5 Years', '20y':'20 Years', 'max':'Max History' }[chartState.range] || '';
 
   // Source legend, placed to the right of the OI heading.
-  // Capitals only on exported cards; on screen the headings read like the rest of the page.
-  const headCase = isCard ? s => s : s => s.replace(/TOTAL|CONTRACT|CONTINUOUS/, w => w.toLowerCase());
-  const headSpacing = isCard ? ' letter-spacing="0.05em"' : '';
-  const oiHeadingText = isCard
-    ? `OPEN INTEREST (${oiHeading}${oiSeasonalYears ? ` · SEASONAL ${oiSeasonalYears} AVG` : ''})`
-    : `Open Interest (${headCase(oiHeading)}${oiSeasonalYears ? ` · seasonal ${oiSeasonalYears} average` : ''})`;
-  // width at 10px Geist 600 incl. 0.05em letter-spacing, plus a comfortable gap
-  const oiHeadingWidth = svgTextWidth(oiHeadingText, 10, 600) + (isCard ? oiHeadingText.length * 0.5 : 0) + 24;
+  const headCase = s => s.replace(/TOTAL|CONTRACT|CONTINUOUS/, w => w.toLowerCase());
+  const oiHeadingText = `Open Interest (${headCase(oiHeading)}${oiSeasonalYears ? ` · seasonal ${oiSeasonalYears} average` : ''})`;
+  // width at 10px Geist 600, plus a comfortable gap
+  const oiHeadingWidth = svgTextWidth(oiHeadingText, 10, 600) + 24;
   const oiLegendStartX = padL + oiHeadingWidth;
   const legendDefs = [];
   if (presentOiSources.has('cftc_cot') || !useDailyOi)
@@ -2791,29 +2767,29 @@ function loadChart(cfg, opts = {}) {
   }
 
   const volumePaneSvg = showVolume ? `
-        <text x="${padL}" y="${volumeTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${isCard ? 'VOLUME' : 'Volume'} (${headCase(volumeHeading)})</text>
+        <text x="${padL}" y="${volumeTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">Volume (${headCase(volumeHeading)})</text>
         ${volumeSvg}` : '';
 
   // The panes speak the Screener's names, on screen and on exported cards alike: COT Hedging
   // for the midpoint read, the Term Structure's premium/discount for the spread's sign.
   const rangeShort = RANGE_SHORT[chartState.range] || String(chartState.range).toUpperCase();
   const cotHeading = cotHedgingActive
-    ? (isCard ? `COT HEDGING · ${cotLabel.toUpperCase()} · ${rangeShort} WINDOW` : `COT Hedging · ${cotLabel} · against its ${RANGE_WORDS[chartState.range]} midpoint`)
-    : `COT · ${isCard ? cotLabel.toUpperCase() : cotLabel}`;
-  // On screen the pair is named: before the roll it was not the front and next month yet.
+    ? `COT Hedging · ${cotLabel} · against its ${RANGE_WORDS[chartState.range]} midpoint`
+    : `COT · ${cotLabel}`;
+  // The pair is named: before the roll it was not the front and next month yet.
   const spreadPair = crosshairSpreadPoints.length ? crosshairSpreadPoints[0].pair.replace('-', ' − ') : 'front − next';
-  const spreadHeading = isCard ? 'CALENDAR SPREAD · FRONT − NEXT · ABOVE 0 = PREMIUM' : `Calendar spread · ${spreadPair} · above 0 = premium${spreadRolls.some(r => r.expiry) ? SPREAD_EXPIRY_NOTE : ''}`;
+  const spreadHeading = `Calendar spread · ${spreadPair} · above 0 = premium${spreadRolls.some(r => r.expiry) ? SPREAD_EXPIRY_NOTE : ''}`;
 
   const panesSvg = showPanes ? `
         ${volumePaneSvg}
         ${taPaneHeadings}
         ${taPanesSvg}
-        ${showOi ? `<text x="${padL}" y="${oiTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${oiHeadingText}</text>
+        ${showOi ? `<text x="${padL}" y="${oiTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${oiHeadingText}</text>
         ${oiHeadingLegend}
         ${oiSvg}` : ''}
-        ${showCot ? `<text x="${padL}" y="${cotTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${cotHeading}</text>
+        ${showCot ? `<text x="${padL}" y="${cotTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${cotHeading}</text>
         ${cotSvg}` : ''}
-        ${showSpread ? `<text x="${padL}" y="${spreadTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif"${headSpacing}>${spreadHeading}</text>` : ''}
+        ${showSpread ? `<text x="${padL}" y="${spreadTop-8}" font-size="10" font-weight="600" fill="${CHART_THEME.text}" font-family="Geist, system-ui, sans-serif">${spreadHeading}</text>` : ''}
         ${spreadSvg}` : '';
 
   const chartKind = chartSource.mode === 'contract'

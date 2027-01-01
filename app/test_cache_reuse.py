@@ -183,6 +183,17 @@ class WriterTest(_ReuseBase):
         self.assertFalse(start._contract_history_is_current(
             payload, self.cutoff, self.now.timestamp() + 1))
 
+    def test_an_answer_with_an_unfilled_last_bar_is_asked_again(self):
+        # Open, high, low and volume 0 for the settled session: Yahoo has not filled it in yet.
+        frame = _frame_to(self.cutoff).copy()
+        frame.loc[frame.index[-1], ["Open", "High", "Low", "Volume"]] = 0
+        fy._yf_client.seed({"history": {(self.SYM, "5y", "1d"): frame}, "quotes": {}})
+        self.assertTrue(cd._write_contract_history(self.SYM, now_et=self.now))
+        payload = self.payload(self.SYM)
+        self.assertLess(payload["history"][-1]["date"], self.cutoff.isoformat())
+        self.assertIsNone(payload["settled_through"])
+        self.assertFalse(chc.is_complete_answer(payload, self.cutoff))
+
     def test_an_empty_answer_during_a_rate_limit_is_not_kept(self):
         empty = pd.DataFrame({"Open": [], "High": [], "Low": [], "Close": [], "Volume": []})
         fy._yf_client.seed({"history": {(self.SYM, "5y", "1d"): empty}, "quotes": {}})

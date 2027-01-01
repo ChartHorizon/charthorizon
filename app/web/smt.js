@@ -207,8 +207,8 @@ function renderSmtControls() {
   }
 }
 
-function setSmtPreset(a, b, c) { if (!INDEX[a] || !INDEX[b] || !INDEX[c]) return; smtState.a = a; smtState.b = b; smtState.c = c; saveSmtState(); renderSmtControls(); renderSmtCharts(); if (typeof restartLiveLayer === 'function') restartLiveLayer(); }
-function setSmtMarket(slot, val) { if (!INDEX[val] || !['a', 'b', 'c'].includes(slot)) return; smtState[slot] = val; saveSmtState(); renderSmtControls(); renderSmtCharts(); if (typeof restartLiveLayer === 'function') restartLiveLayer(); }
+function setSmtPreset(a, b, c) { if (!INDEX[a] || !INDEX[b] || !INDEX[c]) return; smtState.a = a; smtState.b = b; smtState.c = c; saveSmtState(); reportActiveMarkets(); renderSmtControls(); renderSmtCharts(); if (typeof restartLiveLayer === 'function') restartLiveLayer(); }
+function setSmtMarket(slot, val) { if (!INDEX[val] || !['a', 'b', 'c'].includes(slot)) return; smtState[slot] = val; saveSmtState(); reportActiveMarkets(); renderSmtControls(); renderSmtCharts(); if (typeof restartLiveLayer === 'function') restartLiveLayer(); }
 function setSmtRange(d) { smtState.range = d; saveSmtState(); renderSmtControls(); renderSmtCharts(); }
 function setSmtInterval(v) {
   if (v !== 'daily' && v !== 'weekly') return;
@@ -321,16 +321,10 @@ function smtInjectLivePoint(bars, key) {
   if (!bars || !bars.length) return bars;
   if (document.body.classList.contains('card-mode')) return bars;
   if (smtState.interval === 'weekly') return bars;
-  const lp = liveQuoteFor(smtActiveSymbol(key), bars);   // null for a stale quote (chart.js)
+  const lp = liveQuoteFor(smtActiveSymbol(key), bars);   // only a session past the last bar (chart.js)
   if (!lp) return bars;
-  const out = bars.slice();
-  // Real live candle from the still-forming bar's intraday OHLC (shared with chart.js);
-  // falls back to a flat point when Yahoo omits open/high/low.
-  const last = out[out.length - 1];
-  const pt = { date: lp.day, ...liveBarOHLC(lp, last), volume: null, __live: true };
-  if (last && String(last.date).slice(0, 10) === String(lp.day).slice(0, 10)) out[out.length - 1] = pt;
-  else out.push(pt);
-  return out;
+  // Real live candle from the still-forming bar's intraday OHLC (shared with chart.js).
+  return bars.concat({ date: lp.day, ...liveBarOHLC(lp), volume: null, __live: true });
 }
 
 function smtFilterRange(bars, days) {

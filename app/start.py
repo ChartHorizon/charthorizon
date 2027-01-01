@@ -82,6 +82,8 @@ LOCK_MAX_AGE = 1800  # seconds — a refresh never takes this long; older lock =
 RISK_ACK_FILE = os.path.join("ff_data", "risk_notice_ack.json")
 RISK_NOTICE_VERSION = 1   # bump to show the notice again after a material change
 UPDATE_CHECK_FILE = os.path.join("ff_data", "update_check.json")   # see update_check.py
+ACTIVE_MARKET_FILE = os.path.join("ff_data", "active_market.json")   # see record_active_markets
+ACTIVE_MARKETS_MAX = 3      # Macro Shift draws three; every other tab one
 
 # The SERVER gateway profile. The generator subprocess installs its own (see
 # commodity_dashboard.py) and must NOT be given lock_path — it is the process that holds
@@ -218,6 +220,34 @@ def record_risk_notice_ack():
             pass
         raise
     return risk_notice_payload()
+
+
+def record_active_markets(body):
+    """POST /api/active-market {"keys": ["<market>", ...]}: the markets on screen, the selected one
+    or the three of Macro Shift, kept for the generator, which fetches them before every other one
+    (commodity_dashboard._selected_markets).
+
+    It has to be a file. The selection lives in the browser's localStorage, and a warm start
+    kicks its refresh before the browser is even open. The names are only checked for their shape
+    here; whether a market exists is the generator's to say. Raises ValueError on anything
+    else (the endpoint answers 400) and lets a failed write raise (500)."""
+    keys = body.get("keys") if isinstance(body, dict) else None
+    if (not isinstance(keys, list) or not 1 <= len(keys) <= ACTIVE_MARKETS_MAX
+            or not all(isinstance(k, str) and re.fullmatch(r"[a-z0-9_]{1,40}", k) for k in keys)):
+        raise ValueError(f"expected 1 to {ACTIVE_MARKETS_MAX} market keys")
+    os.makedirs("ff_data", exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir="ff_data", prefix=".active_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"keys": keys}, f)
+        atomic_replace.replace_with_retry(tmp, ACTIVE_MARKET_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return {"keys": keys}
 
 
 # Windows process-liveness constants (winnt.h / winerror.h).
@@ -368,6 +398,13 @@ def refresh_status_payload():
         prog["state"] = "error"
         prog["error"] = _first_run_error
     prog["running"] = active
+    # The session a current board ends on. A page left open across a settle, or a start without a
+    # connection, shows an older one and says so (web/signals.js). The status itself never depends on
+    # it: without the date the page only cannot tell that the board is old.
+    try:
+        prog["settled_eod"] = _latest_settled_eod_date().isoformat()
+    except Exception:
+        pass
     return prog
 
 
@@ -642,7 +679,8 @@ def start_background_refresh(trigger="manual", first_run=False):
                         phase=None, fronts_done=0, fronts_total=None,
                         started_at=datetime.now().isoformat(timespec="seconds"),
                         finished_at=None, latest_eod=None, data_version=None,
-                        first_pass_version=None, error=None)
+                        first_pass_version=None, focus_keys=None, focus_version=None,
+                        error=None)
         try:
             threading.Thread(target=_run_locked_refresh, args=(True,),
                              daemon=True).start()
@@ -766,13 +804,15 @@ def _trim_leading_flat(rows):
 
 
 def _drop_unsettled_tail(rows):
-    """Drop trailing bars beyond the last settled EoD (never serve a pre-settle bar).
+    """Drop trailing bars beyond the last settled EoD (never serve a pre-settle bar), and one
+    Yahoo has not filled in yet: without it the history stops short of the settle, which is
+    what makes _contract_history_is_current ask again.
     Mirrors the generator's ingest rule; a date-based check is enough for the lazy
     single-contract endpoint."""
     cutoff = _latest_settled_eod_date()
     while rows:
         d = _parse_date(rows[-1].get("date"))
-        if d is not None and d > cutoff:
+        if (d is not None and d > cutoff) or contract_history_cache.is_unfilled_bar(rows[-1]):
             rows.pop()
         else:
             break
@@ -1286,17 +1326,18 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 return
             self._send_json(200, payload)
             return
-        if parsed.path == "/api/update-check":
+        change = {"/api/update-check": apply_update_check_change,
+                  "/api/active-market": record_active_markets}.get(parsed.path)
+        if change:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 < length <= 1024:
                     raise ValueError("bad length")
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
-                payload = apply_update_check_change(body)
+                payload = change(json.loads(self.rfile.read(length).decode("utf-8")))
             except ValueError as e:              # JSONDecodeError is a ValueError
                 self._send_json(400, {"error": str(e)})
                 return
-            except Exception as e:               # a failed write: the switch did not switch
+            except Exception as e:               # a failed write: nothing was changed
                 self._send_json(500, {"error": str(e)})
                 return
             self._send_json(200, payload)

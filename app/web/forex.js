@@ -323,6 +323,7 @@ function fxStrengthRanking() {
         signalScore,
         rateScore,
         rate: fxInterestRates()[cur] || null,
+        weak: weakSeason(byKey[key]),
       });
     }
   }
@@ -397,9 +398,19 @@ function fxAbsScoreLabel(score) {
   return fxScoreLabel(Math.abs(score)).replace('+', '');
 }
 
+// A weak season running in the currency's future is shown beside its score and never in it: half a
+// point for it made the pairs no better. Hidden by the "Weak seasons" switch of the Seasonals tab
+// (weakSeason), and not on the exported card, which carries no legend for it.
+function fxWeakSeasonMark(r) {
+  if (!r.weak || _isCardMode()) return '';
+  return `<span class="fx-weak ${r.weak === 'bullish' ? 'bull' : 'bear'}" role="img" aria-label="weak ${r.weak} season"></span>`;
+}
+
 function fxBiasChip(r) {
-  const title = `${r.cur}: signals ${fxScoreLabel(r.signalScore)}, rates ${fxScoreLabel(r.rateScore)} (${r.rate?.display || 'n/a'})`;
-  return `<button type="button" class="fx-chip" style="${fxCurrencyHeat(r.score)}" onclick="openScreenerMarket('${r.key}')" title="${esc(title)}">${esc(r.cur)} <b>${fxScoreLabel(r.score)}</b></button>`;
+  const weak = fxWeakSeasonMark(r);
+  const title = `${r.cur}: signals ${fxScoreLabel(r.signalScore)}, rates ${fxScoreLabel(r.rateScore)} (${r.rate?.display || 'n/a'})`
+    + (weak ? `. Weak ${r.weak} season, not counted in the score` : '');
+  return `<button type="button" class="fx-chip" style="${fxCurrencyHeat(r.score)}" onclick="openScreenerMarket('${r.key}')" title="${esc(title)}">${esc(r.cur)} <b>${fxScoreLabel(r.score)}</b>${weak}</button>`;
 }
 
 function fxBiasColumn(kind, title, rows) {
@@ -487,6 +498,7 @@ function fxFilterLegend() {
     <div class="fx-detail-title" role="heading" aria-level="3">How the score works</div>
     <div class="fx-detail-copy">Currency score = Seasonals + COT Hedging + Term Structure + Interest Rate Bias. Pair score = base currency score minus quote currency score, with each pair written the way the market quotes it (EUR/USD, never USD/EUR).</div>
     <div class="fx-filter-line"><strong>Seasonals, COT Hedging:</strong> +1 bullish / -1 bearish · <strong>Term Structure:</strong> +1 premium / -1 discount · <strong>Interest Rates:</strong> +${FX_INTEREST_RATE_SCORE_RANGE} highest / -${FX_INTEREST_RATE_SCORE_RANGE} lowest, scaled across the FX basket.</div>
+    ${weakSeasonsShown() ? '<div class="fx-filter-line"><strong>Weak season:</strong> <span class="fx-weak bull"></span> bullish, <span class="fx-weak bear"></span> bearish, running in this currency now. Shown for orientation, not counted in the score.</div>' : ''}
     <div class="fx-filter-line"><strong>Pairs shown:</strong> the six widest score gaps on each side, widest first. From ${FX_PAIR_MIN_SPREAD}/${fxMaxPairSpread()} on a gap counts as a strong divergence; narrower pairs are drawn paler.</div>
   </div>`;
 }
@@ -537,6 +549,17 @@ function renderFxSection() {
     return;
   }
   el.hidden = false;
+  if (rateBlock) {
+    const rateRanking = [...ranking].sort((a, b) => (b.rate?.rate ?? -Infinity) - (a.rate?.rate ?? -Infinity) || a.cur.localeCompare(b.cur));
+    rateBlock.hidden = false;
+    rateBlock.innerHTML = fxInterestRateTable(rateRanking);
+  }
+  const head = `<div class="fx-head">
+      <div class="fx-title" role="heading" aria-level="2">FX Strength &amp; Pairs</div>
+      <div class="fx-note">Signals ±3 + rates ±${FX_INTEREST_RATE_SCORE_RANGE} · total ±${fxMaxScore()}</div>
+    </div>`;
+  // The currencies' scores are the futures' (signals.js); the policy rates above are not.
+  if (signalsLocked()) { el.innerHTML = head + signalsPanelHtml(); return; }
 
   const longBias = ranking.filter(r => r.score > 0);
   const shortBias = ranking.filter(r => r.score < 0).sort((a, b) => a.score - b.score || a.cur.localeCompare(b.cur));
@@ -544,7 +567,6 @@ function renderFxSection() {
   const neutralRow = neutralBias.length
     ? `<div class="fx-neutral-row"><span>Neutral</span>${neutralBias.map(fxBiasChip).join('')}</div>`
     : '';
-  const rateRanking = [...ranking].sort((a, b) => (b.rate?.rate ?? -Infinity) - (a.rate?.rate ?? -Infinity) || a.cur.localeCompare(b.cur));
   const biasBoard = `<div class="fx-bias-board">
     ${fxBiasColumn('long', 'Bullish / Long Bias', longBias)}
     ${fxBiasColumn('short', 'Bearish / Short Bias', shortBias)}
@@ -576,18 +598,12 @@ function renderFxSection() {
   </div>`;
 
   el.innerHTML = `
-    <div class="fx-head">
-      <div class="fx-title" role="heading" aria-level="2">FX Strength &amp; Pairs</div>
-      <div class="fx-note">Signals ±3 + rates ±${FX_INTEREST_RATE_SCORE_RANGE} · total ±${fxMaxScore()}</div>
-    </div>
+    ${head}
+    ${signalsNoteHtml()}
     ${biasBoard}
     ${neutralRow}
     ${pairBoard}
     ${fxFilterLegend()}`;
-  if (rateBlock) {
-    rateBlock.hidden = false;
-    rateBlock.innerHTML = fxInterestRateTable(rateRanking);
-  }
 }
 
 // ── Card-mode: branded FX heatmap card (?card=fx) ──

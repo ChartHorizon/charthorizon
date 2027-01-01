@@ -18,12 +18,13 @@ import os
 import shutil
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from unittest import mock
 
 import commodity_dashboard as cd
 import fetch_yfinance as fy
 import fx_rates
+import series_utils
 import yahoo_gateway as yg
 from market_config import COMMODITIES
 from test_three_three_log import _cot_series, _seasonal_history
@@ -105,8 +106,12 @@ class SpotDueTest(unittest.TestCase):
         self.assertFalse(self._due("^RUT", year, "^RUT"))
         self.assertFalse(self._due(None, year, None))
 
-    def test_the_yearly_fetch_stays(self):
-        self.assertTrue(self._due("^RUT", date.today().year - 1, "^RUT"))
+    def test_the_yearly_fetch_waits_for_a_settled_session_of_the_new_year(self):
+        # Until then Yahoo has nothing newer to give, and every run asked for all of it again.
+        for clock, due in ((datetime(2027, 1, 1, 9, 0), False), (datetime(2027, 1, 4, 17, 0), False),
+                           (datetime(2027, 1, 4, 18, 0), True), (datetime(2027, 6, 1, 9, 0), True)):
+            with mock.patch.object(series_utils, "_eastern_now", lambda: clock):
+                self.assertEqual(self._due("^RUT", 2026, "^RUT"), due, clock)
 
 
 class SpotBoardTest(unittest.TestCase):
@@ -121,7 +126,7 @@ class SpotBoardTest(unittest.TestCase):
 
         def mark_all(key, cfg, rows):
             return [dict(r, roll=True) for r in rows]
-        for target, name, value in ((fx_rates, "fetch_fx_rates", lambda: {}),
+        for target, name, value in ((fx_rates, "fetch_fx_rates", lambda *_: {}),
                                     (fy, "_existing_seasonal_years", None),
                                     (cd, "mark_seasonal_roll_days", mark_all),
                                     (cd, "_write_refresh_progress", lambda **kw: None)):

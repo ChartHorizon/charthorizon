@@ -138,6 +138,8 @@ def _drop_unsettled_tail(rows, now_et=None):
                   by a refresh that ran before the settle, e.g. mid-session), and
       (2) volume — drop the current-session bar when its volume is only a small fraction
                   of the recent norm: an unfinished intraday/overnight print, not the close.
+      (3) empty — drop a bar with a price but no open, high, low or volume, whatever the day:
+                  Yahoo has not filled that session in yet (contract_history_cache.is_unfilled_bar).
 
     Fully-elapsed prior sessions are never dropped — a low-volume *past* day (e.g. a
     half-session holiday) is a legitimate settled bar, so stored history is preserved.
@@ -153,10 +155,10 @@ def _drop_unsettled_tail(rows, now_et=None):
     rows = list(rows)
     now_et = now_et or _eastern_now()
     cutoff = _latest_settled_eod_date(now_et)
-    # (1) forming bars beyond the settled cutoff
+    # (1) forming bars beyond the settled cutoff, and (3) bars Yahoo has not filled in
     while rows:
         d = _bar_date(rows[-1])
-        if d is not None and d > cutoff:
+        if (d is not None and d > cutoff) or contract_history_cache.is_unfilled_bar(rows[-1]):
             rows.pop()
         else:
             break
@@ -183,19 +185,25 @@ def _drop_unsettled_tail(rows, now_et=None):
     return rows
 
 
-def _board_settled_eod_date(dataset):
+def _board_settled_eod_date(dataset, now_et=None):
     """The latest session the *reliable* board has settled, by majority vote.
 
     Index futures, energies, grains, FX, rates — they all settle on one US calendar, so
     there is a single latest-settled-EoD date for the whole board. Each market with
-    trustworthy volume (recent median >= the suspect floor) votes its own last *full*
-    session — walking back past any partial/forming tail. The board date is the majority
+    trustworthy volume (recent median >= the suspect floor) votes its own last session that
+    is over — walking back past any partial/forming tail. The board date is the majority
     vote, so a handful of markets whose yfinance volume is sparse/broken (e.g. metals with
     an absurdly low median) can't drag the date forward, and the heavyweight markets that
     truly fix the settled session win. Illiquid markets are then capped to this date so no
     market keeps a session the reliable board hasn't settled. Returns None when no market
-    has trustworthy volume (then per-market trimming stands alone)."""
+    has trustworthy volume (then per-market trimming stands alone).
+
+    Volume decides only about the current session, on its own settle evening. A session from
+    before today (New York) is over however thin it was, the same limit _drop_unsettled_tail
+    has: judged by volume as well, the half-empty sessions around Christmas 2026 held the
+    whole board on Dec 23 while every market had its bar through Dec 28."""
     from collections import Counter
+    today = (now_et or _eastern_now()).date()
     votes = []
     for entry in (dataset or {}).values():
         history = (entry.get("continuous_contract") or {}).get("history") or []
@@ -207,11 +215,13 @@ def _board_settled_eod_date(dataset):
         if ref is None or ref < YF_VOLUME_SUSPECT_MIN_REFERENCE:
             continue  # sparse/unreliable yfinance volume -> no vote
         for row in reversed(history):
+            d = _bar_date(row)
+            if d is None:
+                continue
             vol = row.get("volume")
-            if isinstance(vol, (int, float)) and vol >= ref * YF_EOD_BOARD_SETTLE_MIN_RATIO:
-                d = _bar_date(row)
-                if d is not None:
-                    votes.append(d)
+            full = isinstance(vol, (int, float)) and vol >= ref * YF_EOD_BOARD_SETTLE_MIN_RATIO
+            if d < today or full:
+                votes.append(d)
                 break
     if not votes:
         return None

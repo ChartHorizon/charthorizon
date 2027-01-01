@@ -57,6 +57,12 @@ class RebuildTest(unittest.TestCase):
         out = hourly_bars.rebuild(BTC, daily(MONDAY, CUT), hours(*WHOLE_DAY))
         self.assertEqual(ohlc(out, "2026-12-15")[:3], (45275, 46140, 43155))
 
+    def test_a_bar_without_a_day_in_it_is_left_alone(self):
+        # All zero but its close. Its 0 is no low: mixed with the hours it drew a wick to zero.
+        empty = ("2026-12-15", 0, 0, 0, 45415)
+        out = hourly_bars.rebuild(BTC, daily(MONDAY, empty), hours(*WHOLE_DAY))
+        self.assertEqual(ohlc(out, "2026-12-15"), (0, 0, 0, 45415))
+
     def test_close_and_volume_stay_yahoos(self):
         out = hourly_bars.rebuild(BTC, daily(MONDAY, CUT), hours(*WHOLE_DAY))
         self.assertEqual((out["Close"].iloc[-1], out["Volume"].iloc[-1]), (45415, 1000))

@@ -137,6 +137,86 @@ class UnsettledTailTest(unittest.TestCase):
         self.assertEqual(kept[-1]["date"], "2026-12-18")
 
 
+class UnfilledBarTest(unittest.TestCase):
+    """A bar without a day in it (open, high, low and volume 0, only a price as its close) is no
+    settled bar. Yahoo answered the CME group's contracts that way for the session of 2026-12-31
+    until midnight New York, and whole a minute later. Kept as the settled bar, the answer stood
+    until the next settle, which after a holiday is four days."""
+
+    SYM = "GCG27.CMX"
+    UNFILLED = {"date": "2026-12-31", "open": 0.0, "high": 0.0, "low": 0.0, "close": 3588.9, "volume": 0}
+    WHOLE = {"date": "2026-12-31", "open": 3537.4, "high": 3606.0, "low": 3519.4, "close": 3596.7,
+             "volume": 105471}
+
+    def _rows(self, last):
+        return _sessions_until("2026-12-30", 20, 100000) + [dict(last)]
+
+    def test_neither_process_takes_it_as_the_settled_session(self):
+        # After midnight in New York, when the volume rule no longer looks at the bar.
+        now = _et(2027, 1, 1, 0, 0)
+        self.assertEqual(series_utils._drop_unsettled_tail(self._rows(self.UNFILLED), now)[-1]["date"],
+                         "2026-12-30")
+        with mock.patch.object(start, "_eastern_now", lambda: now):
+            self.assertEqual(start._drop_unsettled_tail(self._rows(self.UNFILLED))[-1]["date"], "2026-12-30")
+
+    def test_a_whole_bar_and_one_that_only_settled_stay(self):
+        now = _et(2027, 1, 1, 0, 0)
+        flat = {"date": "2026-12-31", "open": 0.65, "high": 0.65, "low": 0.65, "close": 0.65, "volume": 0}
+        for bar in (self.WHOLE, flat):
+            self.assertEqual(series_utils._drop_unsettled_tail(self._rows(bar), now)[-1], bar)
+            with mock.patch.object(start, "_eastern_now", lambda: now):
+                self.assertEqual(start._drop_unsettled_tail(self._rows(bar))[-1], bar)
+
+    def test_the_server_asks_again_until_the_bar_is_whole(self):
+        clock = {"now": _et(2026, 12, 31, 23, 59)}
+        answer = {"last": self.UNFILLED}
+
+        def fetch(symbol, period, priority=None):
+            return start._drop_unsettled_tail(self._rows(answer["last"]))
+
+        before = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(start, "_eastern_now", lambda: clock["now"]), \
+                        mock.patch.object(start, "_history_rows", fetch):
+                    first = start.get_contract_history(self.SYM)
+                    self.assertEqual(first["history"][-1]["date"], "2026-12-30")
+                    answer["last"] = self.WHOLE
+                    clock["now"] = _et(2027, 1, 1, 0, 15)
+                    self.assertEqual(start.get_contract_history(self.SYM)["history"][-1], self.WHOLE)
+            finally:
+                os.chdir(before)
+
+
+class BoardVoteTest(unittest.TestCase):
+    """The board's date is the last session that is over, however thin it was. On 2026-12-29 a
+    refresh called the board "Dec 23" with bars through Dec 28 in hand: the sessions either side
+    of Christmas traded under half the usual volume, and the vote took them for forming bars."""
+
+    @staticmethod
+    def _board(*tail):
+        rows = _sessions_until("2026-12-23", 20, 200000)
+        rows += [{"date": day, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": volume}
+                 for day, volume in tail]
+        return {"es_sp500": {"continuous_contract": {"history": rows}}}
+
+    def test_thin_holiday_sessions_that_are_over_set_the_date(self):
+        board = self._board(("2026-12-24", 80000), ("2026-12-28", 80000))
+        self.assertEqual(series_utils._board_settled_eod_date(board, _et(2026, 12, 29, 3, 33)),
+                         date(2026, 12, 28))
+
+    def test_on_the_settle_evening_a_thin_bar_leaves_the_date_on_the_session_before(self):
+        board = self._board(("2026-12-24", 80000), ("2026-12-28", 80000))
+        self.assertEqual(series_utils._board_settled_eod_date(board, _et(2026, 12, 28, 17, 45)),
+                         date(2026, 12, 24))
+
+    def test_on_the_settle_evening_a_full_bar_sets_the_date(self):
+        board = self._board(("2026-12-24", 80000), ("2026-12-28", 190000))
+        self.assertEqual(series_utils._board_settled_eod_date(board, _et(2026, 12, 28, 17, 45)),
+                         date(2026, 12, 28))
+
+
 class HolidayBarTest(unittest.TestCase):
     """Bitcoin and ether trade through Christmas Day, and Yahoo prints a daily bar for it. It is
     no settled session, so it waits for the next one: taken at once, it counted as a session of

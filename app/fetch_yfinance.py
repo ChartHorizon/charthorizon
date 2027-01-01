@@ -69,6 +69,7 @@ from series_utils import (
     BLANK,
     _coerce_iso_date,
     _drop_unsettled_tail,
+    _latest_settled_eod_date,
     _round_price,
     _trim_leading_flat,
 )
@@ -172,6 +173,18 @@ def _frame_from_rows(rows):
         }, index=index)
     except (ImportError, KeyError, TypeError, ValueError, AttributeError):
         return None
+
+
+def session_is_unfilled(frame, day):
+    """True when `frame` holds a bar for `day` that Yahoo has not filled in yet
+    (contract_history_cache.is_unfilled_bar)."""
+    if frame is None or frame.empty:
+        return False
+    for stamp, row in frame.tail(YF_QUOTE_TAIL_BARS).iterrows():
+        if stamp.date() == day:
+            return contract_history_cache.is_unfilled_bar(
+                {name.lower(): row[name] for name in ("Open", "High", "Low", "Close", "Volume")})
+    return False
 
 
 def load_kept_answer(symbol, period, cutoff):
@@ -358,6 +371,11 @@ class YahooFinanceClient:
     def answered_from_cache(self, symbol, period=contract_history_cache.PERIOD):
         """True when this client read `symbol`'s answer from a file instead of asking."""
         return (symbol, period, "1d") in self._reused_keys
+
+    def asked_since(self, snapshot):
+        """True when an answer cached after `snapshot` came from Yahoo, not from a file."""
+        return any(key not in snapshot[0] and key not in self._reused_keys
+                   for key in list(self._history_cache))
 
     def quote(self, yf_symbol, quiet=False):
         if yf_symbol in self._quote_cache:
@@ -726,8 +744,10 @@ def _cached_seasonal_last_year(key, data_dir="ff_data"):
 def _should_refresh_seasonal(key, data_dir="ff_data", symbol=None):
     """Seasonal tendency barely changes year to year, so the expensive
     full-history fetch only runs about once a year: when there is no cached
-    seasonal yet, or on the first update of a new calendar year. Otherwise the
-    cached series is reused (handled in the merge-with-existing step).
+    seasonal yet, or on the first update after a session of the new year has
+    settled. Otherwise the cached series is reused (handled in the
+    merge-with-existing step). The settle decides, not the calendar: from New Year's
+    Day to that settle Yahoo has nothing newer, and every run asked for all of it again.
 
     `symbol` is the market's `yf_seasonal`. A stored history that is not that series (a board
     from before the market had one, or the future's history standing in for a failed fetch) is
@@ -735,7 +755,7 @@ def _should_refresh_seasonal(key, data_dir="ff_data", symbol=None):
     last_year = _cached_seasonal_last_year(key, data_dir)
     if last_year is None or _stored_seasonal(key, data_dir)[1] != symbol:
         return True
-    return last_year < date.today().year
+    return last_year < _latest_settled_eod_date().year
 
 
 def fetch_yfinance_total_volume_series(cfg, period="5y", count=YF_TOTAL_VOLUME_MAX_CONTRACTS):

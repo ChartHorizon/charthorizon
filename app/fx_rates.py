@@ -11,8 +11,11 @@ What stays a static presentation map here (never changes, so not the maintenance
 burden): each central bank's display name and the instrument label.
 
 The fetch runs only in the refresh path; `parse_bis_csv` / `build_rates` are
-pure and offline-testable. On any failure `fetch_fx_rates()` returns None and the
-caller falls back to the previous values, so a BIS outage never breaks a refresh.
+pure and offline-testable. When the API does not answer, the same dataset is read
+from the bulk file of the BIS data portal, which runs on another host (since
+2027-01-01: the API had answered 503 for over a week, and a decision in between was
+missing). If that fails too, `fetch_fx_rates()` returns None and the caller falls back
+to the previous values, so a BIS outage never breaks a refresh.
 
 See docs/specs/2026-06-10-fx-interest-rates-auto-update-design.md.
 """
@@ -22,6 +25,7 @@ import csv
 import io
 import math
 import urllib.request
+import zipfile
 from datetime import date
 
 from net_tls import https_context
@@ -53,14 +57,19 @@ _BIS_BASE = "https://stats.bis.org/api/v1/data/BIS,WS_CBPOL,1.0"
 # keeps the payload ~200 KB instead of ~4.5 MB). A multi-year window guarantees the
 # last *change* is captured even for a bank that has held its rate for a long time.
 _LOOKBACK_YEARS = 5
+# The whole dataset as one zipped CSV: ~4 MB to load, ~480 MB unpacked, so it is only
+# ever read line by line, and only when the API fails.
+_BIS_BULK_URL = "https://data.bis.org/static/bulk/WS_CBPOL_csv_flat.zip"
 _USER_AGENT = "Mozilla/5.0 (ChartHorizon FX rates refresh)"
 
 
+def _start_period(today: date | None = None) -> str:
+    return f"{(today or date.today()).year - _LOOKBACK_YEARS}-01-01"
+
+
 def _bis_url(today: date | None = None) -> str:
-    today = today or date.today()
     areas = "+".join(CURRENCY_TO_AREA[c] for c in CURRENCY_TO_AREA)
-    start = f"{today.year - _LOOKBACK_YEARS}-01-01"
-    return f"{_BIS_BASE}/D.{areas}?startPeriod={start}&detail=dataonly&format=csv"
+    return f"{_BIS_BASE}/D.{areas}?startPeriod={_start_period(today)}&detail=dataonly&format=csv"
 
 
 def parse_bis_csv(text: str) -> dict[str, list[tuple[str, float]]]:
@@ -133,16 +142,80 @@ def build_rates(series: dict[str, list[tuple[str, float]]]) -> dict[str, dict]:
     return rates
 
 
-def fetch_fx_rates(timeout: float = 30.0, today: date | None = None) -> dict | None:
-    """Fetch + build the eight policy rates from BIS. Returns None on any failure."""
-    url = _bis_url(today)
+def _bulk_to_dataonly(lines, start: str) -> str:
+    """The bulk file's lines → the CSV the API answers with, for `parse_bis_csv`.
+
+    Keeps the daily readings of the eight areas from `start` on. Header and coded cells
+    read "CODE:Label" there ("D: Daily", "JP: Japan"). A plain split is enough, and much
+    faster than `csv` over 700,000 rows: the four columns stand in front of the first
+    quoted cell. Were that to change, a bank would be missing and `build_rates` refuses.
+    """
+    lines = iter(lines)
+    header = [cell.split(b":")[0].strip() for cell in next(lines, b"").split(b",")]
+    freq, area, period, value = (header.index(name) for name in
+                                 (b"FREQ", b"REF_AREA", b"TIME_PERIOD", b"OBS_VALUE"))
+    last = max(freq, area, period, value)
+    wanted = {code.encode() for code in AREA_TO_CURRENCY}
+    first_day = start.encode()
+    out = [b"REF_AREA,TIME_PERIOD,OBS_VALUE"]
+    for line in lines:
+        cells = line.split(b",", last + 1)
+        if len(cells) <= last or cells[freq].split(b":")[0] != b"D":
+            continue
+        code = cells[area].split(b":")[0]
+        if code in wanted and cells[period] >= first_day:
+            out.append(b",".join((code, cells[period], cells[value].strip())))
+    return b"\n".join(out).decode("utf-8")
+
+
+def _keep_newer(rates: dict[str, dict], previous: dict | None) -> dict[str, dict]:
+    """`rates`, but a stored rate with a later decision date stays.
+
+    For the bulk file only: it may have been published before the API's last answer.
+    """
+    kept = dict(rates)
+    for currency, entry in rates.items():
+        stored = (previous or {}).get(currency)
+        if isinstance(stored, dict) and str(stored.get("asOf") or "") > entry["asOf"]:
+            kept[currency] = stored
+    return kept
+
+
+def _get(url: str, timeout: float) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout, context=https_context()) as resp:
+        return resp.read()
+
+
+def _fetch_from_api(timeout: float, today: date | None) -> dict[str, dict]:
+    return build_rates(parse_bis_csv(_get(_bis_url(today), timeout).decode("utf-8")))
+
+
+def _fetch_from_bulk_file(timeout: float, today: date | None) -> dict[str, dict]:
+    with zipfile.ZipFile(io.BytesIO(_get(_BIS_BULK_URL, timeout))) as archive:
+        with archive.open(archive.namelist()[0]) as lines:
+            text = _bulk_to_dataonly(lines, _start_period(today))
+    return build_rates(parse_bis_csv(text))
+
+
+def fetch_fx_rates(previous: dict | None = None, timeout: float = 30.0,
+                   today: date | None = None) -> dict | None:
+    """The eight policy rates from the BIS: its API, else its bulk file, else None.
+
+    `previous` is what is stored now; see `_keep_newer`.
+    """
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-        with urllib.request.urlopen(req, timeout=timeout, context=https_context()) as resp:
-            text = resp.read().decode("utf-8")
-        rates = build_rates(parse_bis_csv(text))
+        rates = _fetch_from_api(timeout, today)
         print(f"   · FX policy rates: fetched {len(rates)} from BIS")
         return rates
     except Exception as exc:  # network, HTTP, decode, parse, missing currency
-        print(f"   · FX policy rates: BIS fetch failed ({exc}); keeping previous values")
+        api_error = exc
+    try:
+        rates = _keep_newer(_fetch_from_bulk_file(timeout, today), previous)
+        print(f"   · FX policy rates: fetched {len(rates)} from the BIS bulk file "
+              f"(API: {api_error})")
+        return rates
+    except Exception as exc:  # the same, and a file that is no zip
+        print(f"   · FX policy rates: BIS fetch failed (API: {api_error}; bulk file: {exc}); "
+              "keeping previous values")
         return None

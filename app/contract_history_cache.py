@@ -83,6 +83,21 @@ def latest_settled_eod_date(now_et: datetime) -> date:
     return today
 
 
+def is_unfilled_bar(row) -> bool:
+    """True for a daily bar that carries a price but no day: open, high, low and volume all 0.
+
+    Yahoo prints one for a session it has not filled in yet (2026-12-31: every contract of the
+    CME group until midnight New York, whole a minute later) and for a month that was only
+    listed that day. At the end of a history it is not the settled bar, so both processes drop
+    it there and ask again. The rule is the page's own isUntradedSettleBar (web/core.js): no
+    traded bar meets it, a negative one included."""
+    try:
+        return (float(row["open"]) == float(row["high"]) == float(row["low"]) == 0
+                and float(row["close"]) > 0 and not float(row.get("volume") or 0) > 0)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def cache_path(symbol: str, period: str, data_dir: str = "ff_data") -> str:
     safe_symbol = re.sub(r"[^A-Za-z0-9_.=-]+", "_", symbol)
     safe_period = re.sub(r"[^A-Za-z0-9_.=-]+", "_", period)

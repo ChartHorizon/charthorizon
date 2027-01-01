@@ -253,6 +253,101 @@ class BuildLogTests(unittest.TestCase):
         self.assertGreater(rw["days"], 0)
 
 
+# ── the days before the roll (the spread archive) ─────────────────────────────
+
+def _archive(dates, spread=-1.5, front="GFF27", nxt="GFH27"):
+    """Archived spread rows as eod_store.read_spread_history returns them."""
+    return [{"date": d, "spread": spread, "front_contract": front, "next_contract": nxt}
+            for d in dates]
+
+
+class SpreadArchiveTests(unittest.TestCase):
+    """The calendar-spread series starts over at every roll, so a setup older than its
+    contract began on the roll day: feeder cattle read "since Dec 18" with all three signals
+    aligned since Dec 10. The archive holds the front pair of each earlier day."""
+
+    def _rolled(self, dates, roll, spread=-1.5):
+        """A market bearish on all of `dates` whose series only starts at index `roll`."""
+        mk = _bearish_market(dates)
+        mk["calendar_spread_series"] = _archive(dates[roll:], spread, "GFH27", "GFJ27")
+        return mk
+
+    def test_a_period_reaches_back_across_the_roll(self):
+        dates = _drop_window_dates()
+        mk = self._rolled(dates, 6)
+        self.assertEqual(screener.build_three_three_periods(mk), [P("bearish", dates[6], None)])
+        self.assertEqual(
+            screener.build_three_three_periods(mk, archive=_archive(dates[:6])),
+            [P("bearish", dates[0], None)])
+
+    def test_the_structure_before_the_roll_is_the_archived_pairs(self):
+        dates = _drop_window_dates()
+        archive = _archive(dates[:3], 1.5) + _archive(dates[3:6])      # premium, then discount
+        self.assertEqual(
+            screener.build_three_three_periods(self._rolled(dates, 6), archive=archive),
+            [P("bearish", dates[3], None)])
+
+    def test_the_archived_pair_wins_over_a_later_reading_of_the_day(self):
+        """Once the old front month is purged, the series names today's pair as the front of
+        days on which it was not."""
+        dates = _drop_window_dates()
+        mk = self._rolled(dates, 0)
+        for r in mk["calendar_spread_series"][:6]:
+            r["spread"] = 1.5
+        self.assertEqual(
+            screener.build_three_three_periods(mk, archive=_archive(dates[:6])),
+            [P("bearish", dates[0], None)])
+
+    def test_the_series_wins_while_both_name_the_same_pair(self):
+        """The pane draws the series, so the band follows it, not an older print."""
+        dates = _drop_window_dates()
+        archive = _archive(dates, 1.5, "GFH27", "GFJ27")
+        self.assertEqual(
+            screener.build_three_three_periods(self._rolled(dates, 0), archive=archive),
+            [P("bearish", dates[0], None)])
+
+    def test_a_missing_trading_week_does_not_end_a_period(self):
+        """The 5Y note rolled before its new next month was listed: four sessions without a
+        spread, premium on both sides of them."""
+        dates = _drop_window_dates(n=20)
+        friday = next(i for i, d in enumerate(dates[1:], 1)
+                      if date.fromisoformat(d).weekday() == 4)
+        mk = self._rolled(dates, friday + 6)                            # the Monday after next
+        archive = _archive(dates[:friday + 1])
+        self.assertEqual(screener.build_three_three_periods(mk, archive=archive),
+                         [P("bearish", dates[0], None)])
+
+    def test_a_longer_hole_ends_the_reach_and_keeps_what_is_stored(self):
+        dates = _drop_window_dates(n=20)
+        mk = self._rolled(dates, 15)
+        archive = _archive(dates[:4])
+        self.assertEqual(screener.build_three_three_periods(mk, archive=archive),
+                         [P("bearish", dates[15], None)])
+        stored = [P("bearish", dates[1], dates[3])]
+        log = screener.build_three_three_log(
+            {"Meats": {"feeder_cattle": mk}}, [_row("feeder_cattle", -3)],
+            previous={"feeder_cattle": {"active": None, "periods": stored}},
+            today=dates[-1], spread_archive={"feeder_cattle": archive})
+        self.assertEqual(log["feeder_cattle"]["periods"],
+                         stored + [P("bearish", dates[15], None)])
+
+    def test_the_archive_alone_is_no_series(self):
+        dates = _drop_window_dates()
+        mk = _bearish_market(dates)
+        mk["calendar_spread_series"] = []
+        self.assertEqual(screener.build_three_three_periods(mk, archive=_archive(dates)), [])
+
+    def test_the_log_corrects_a_start_stored_at_the_roll(self):
+        dates = _drop_window_dates()
+        older = P("bullish", "2026-02-02", "2026-02-20")
+        log = screener.build_three_three_log(
+            {"Meats": {"feeder_cattle": self._rolled(dates, 6)}}, [_row("feeder_cattle", -3)],
+            previous={"feeder_cattle": {"active": "bearish",
+                                        "periods": [older, P("bearish", dates[6], None)]}},
+            today=dates[-1], spread_archive={"feeder_cattle": _archive(dates[:6])})
+        self.assertEqual(log["feeder_cattle"]["periods"], [older, P("bearish", dates[0], None)])
+
+
 # ── reading what is already on disk ───────────────────────────────────────────
 
 class ReadStoredLogTests(unittest.TestCase):

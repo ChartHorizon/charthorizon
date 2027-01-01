@@ -28,6 +28,7 @@ let _refreshPollAgain = false;    // asked for while busy: poll again the moment
 let _appliedGenDate = (window.__CONFIG__ && window.__CONFIG__.genDate) || '';
 let _appliedDataVersion = (window.__CONFIG__ && window.__CONFIG__.dataVersion) || '';
 let _appliedFinishedAt = '';
+let _appliedFocusVersion = '';     // the run's markets written ahead of the board (applyRefreshedMarkets)
 let _lastRefreshFinishedAt = '';   // the newest finished_at any status read has carried
 // The idle label says when the board last refreshed ("Updated 12:10 PM", "Updated Fri 11:31 PM")
 // instead of a bare "Refresh" beside the button that already says so. finished_at is the
@@ -46,6 +47,7 @@ function _refreshIdleLabel() {
 const REFRESH_POLL_RUNNING_MS = 1000;       // tight cadence while a refresh runs (progress bar)
 const REFRESH_POLL_IDLE_MS = 60 * 1000;     // cheap heartbeat to notice the next daily refresh
                                             // (reads the small status JSON only — never POSTs a fetch)
+const REFRESH_POLL_RETRY_MS = 3000;         // after a read that failed while the signals are held back
 
 function _wlRefreshNodes() { return document.querySelectorAll('[data-watchlist-refresh]'); }
 
@@ -120,12 +122,19 @@ async function pollRefreshStatus() {
   _refreshPollBusy = true;
   let nextPollMs = REFRESH_POLL_IDLE_MS;
   try {
-    let status;
+    let status = null;
     try {
       const res = await fetch('/api/refresh-status', { cache: 'no-store' });
       status = await res.json();
-    } catch (e) {
+    } catch (e) {}
+    if (status) {
+      // signals.js: whether the scores may be shown. A failed repaint must not cost the refresh.
+      try { setSignalStatus(status); } catch (e) { console.warn('signals not repainted', e); }
+    } else {
+      // No answer is not "no refresh": the signals keep the state they had. Held back, they wait for
+      // the next read, which then does not take a minute.
       status = { state: 'idle' };
+      if (signalsLocked()) nextPollMs = REFRESH_POLL_RETRY_MS;
     }
     liveRefreshRunning = (status && status.state === 'running');
     if (status && status.finished_at) _lastRefreshFinishedAt = status.finished_at;
@@ -142,6 +151,9 @@ async function pollRefreshStatus() {
       const firstPass = status.first_pass_version;
       if (firstPass && firstPass !== _appliedDataVersion) {
         await applyRefreshedData({ data_version: firstPass });
+      } else if (!firstPass && status.focus_version && status.focus_version !== _appliedFocusVersion) {
+        // Before that, the markets on screen, complete. A first pass written since contains them.
+        await applyRefreshedMarkets(status.focus_keys, status.focus_version);
       }
       return;
     }
@@ -202,6 +214,100 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && !document.body.classList.contains('card-mode')) startRefreshPolling();
 });
 
+// Repaint what the reloaded data is drawn on. `drawn`: whether the surface on screen shows any of
+// it — always so for a whole board, and for single markets a question (_marketIsDrawn).
+async function repaintReloadedData(drawn = true) {
+  const page = (typeof activePage === 'function') ? activePage() : 'overview';
+  if (page === 'overview') {
+    if (drawn && typeof refreshOverviewChart === 'function') await refreshOverviewChart();
+  } else if (typeof PAGES !== 'undefined') {
+    const p = PAGES.find(x => x.id === page);
+    if (drawn && p && p.load) await p.load();
+    // Nothing above touched the hidden Futures tab, whose chart is now drawn from contract
+    // objects this reload discarded. Flag it so switchPage() re-establishes it on return
+    // instead of silently showing pre-refresh bars.
+    _overviewDataDirty = true;
+  }
+  // The two strength heatmaps live on different tabs (Futures Strength at the bottom
+  // of the overview tab, FX Strength on the forex tab), but both read the freshly
+  // reloaded screenerData. The page branch above only repaints the ACTIVE tab, so the
+  // hidden tab's heatmap would keep showing pre-refresh signals. Re-render BOTH here
+  // (idempotent pure DOM writes; each self-bails if its section/data is missing) so
+  // neither goes stale after a refresh that completed while the other tab was open.
+  if (typeof renderFuturesHeat === 'function') { try { renderFuturesHeat(); } catch (e) {} }
+  if (typeof renderFxSection === 'function' && screenerData) { try { renderFxSection(); } catch (e) {} }
+  if (typeof renderWatchlist === 'function') renderWatchlist();
+  // Re-point the live overlay at the board it now draws. A refresh IS a change of the drawn
+  // symbol — the continuous series' settled contract is re-stamped and the front month can
+  // roll — so by the rule in live.js it owes a restartLiveLayer(). Only some surfaces got one:
+  // the reload calls each tab's own load hook, and those restart the layer themselves
+  // (selectCurveContract, setBigChartContractMode, openSmt, applyScreenerView) — but the
+  // Futures tab's CONTINUOUS branch repaints through repaintOverviewThemed(), which only
+  // draws. Measured on 2026-09-19 across one refresh in that branch: zero startLiveLayer, zero
+  // ticks afterwards, and the repaint spliced the quote cached 90 s earlier. The candle then
+  // sat there until something else restarted the layer — a market click or a browser reload,
+  // which is how it was reported. Two halves of startLiveLayer() are what close it: it fetches
+  // a quote at once, and _liveForceRepaint makes that first tick repaint even when the price
+  // came back UNCHANGED (the plain `changed` guard skips it, and on a closed session the next
+  // unforced tick is 5 minutes out). It sits here rather than in that one branch so the
+  // guarantee is surface-independent: a tab added to _liveLayerPage() later gets it for free.
+  // The surfaces that DO restart themselves collapse into this one: two startLiveLayer() calls
+  // milliseconds apart, the second cancelling the first's still-pending kick — one fetch, one
+  // repaint, measured. Ordering matters and is why this is last: the layer must resolve its
+  // symbol from a chart already on screen (same note in bigchart.js selectBigChartMarket).
+  if (drawn && typeof restartLiveLayer === 'function') restartLiveLayer();
+}
+
+// Whether the tab on screen draws this market: Futures, Seasonals and Charts show the selected one,
+// Macro Shift its three, the Screener all. The other tabs draw none (the heatmap on Forex is repainted
+// either way).
+function _marketIsDrawn(key) {
+  const page = (typeof activePage === 'function') ? activePage() : 'overview';
+  if (page === 'overview' || page === 'seasonals' || page === 'bigchart') return currentKey === key;
+  if (page === 'smt') return [smtState.a, smtState.b, smtState.c].includes(key);
+  return page === 'screener';
+}
+
+// The markets on screen, written complete ahead of every other (commodity_dashboard.py
+// write_focus_markets): swap in those and leave the rest, with the contract histories attached to
+// them, as they are; one repaint for all. The user may have moved on to another market by now; the
+// chart on screen is then not touched. A failure costs nothing but the head start: the first pass
+// follows.
+async function applyRefreshedMarkets(keys, version) {
+  _appliedFocusVersion = version;
+  const markets = (keys || []).filter(key => INDEX[key]);
+  const slugs = [...new Set(markets.map(key => INDEX[key].slug))];
+  if (!slugs.length) return;
+  const read = async name => {
+    const res = await fetch(`${DATA_DIR}/${name}.json?f=${version}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  };
+  try {
+    // First whatever is still loading: it may carry the files from before the write.
+    const loaded = await Promise.all(slugs.map(slug => loadCategory(slug)));
+    await ensureScreenerData();
+    const [rows, ...files] = await Promise.all([read('screener'), ...slugs.map(slug => read('data_' + slug))]);
+    const swapped = [];
+    let complete = true;
+    for (const key of markets) {
+      const at = slugs.indexOf(INDEX[key].slug);
+      if (!loaded[at] || !files[at][key]) { complete = false; continue; }
+      loaded[at][key] = files[at][key];
+      swapped.push(key);
+      const row = rows.find(r => r && r.key === key);
+      const old = (screenerData || []).findIndex(r => r && r.key === key);
+      if (row && old >= 0) screenerData[old] = row;
+      else complete = false;
+    }
+    if (!swapped.length) return;
+    if (complete) _shownFocusVersion = version;        // their badges may open ahead of the board (signals.js)
+    await repaintReloadedData(swapped.some(_marketIsDrawn));
+  } catch (e) {
+    console.warn('the markets on screen could not be shown ahead of the board', e);
+  }
+}
+
 async function applyRefreshedData(status) {
   // Invalidate in-memory caches so the loaders refetch fresh JSON (files already use
   // cache:'no-store'; the nonce is belt-and-suspenders).
@@ -223,6 +329,13 @@ async function applyRefreshedData(status) {
     if (status && status.latest_eod && window.__CONFIG__) window.__CONFIG__.genDate = status.latest_eod;
     if (typeof renderHeaderDataStamp === 'function') renderHeaderDataStamp();
     if (typeof ensureScreenerData === 'function') { try { await ensureScreenerData(); } catch (e) {} }
+    // Remember what the page now shows so the heartbeat won't reload the same data again.
+    // The status's own stamp, not the reloaded config's: if yet another run landed while this
+    // reload was in progress, the next poll then still sees it as newer. Before the repaint,
+    // which asks signalsGate() whether this board is on the page.
+    _appliedGenDate = (window.__CONFIG__ && window.__CONFIG__.genDate) || _appliedGenDate;
+    _appliedDataVersion = (status && status.data_version)
+      || (window.__CONFIG__ && window.__CONFIG__.dataVersion) || _appliedDataVersion;
     // Before any view repaints below: the Weekly Outlook draws its 3/3 band, entry marker and
     // "Active since" line from this log, and would otherwise paint without it first.
     if (typeof ensureThreeThreeLog === 'function') { try { await ensureThreeThreeLog(); } catch (e) {} }
@@ -230,54 +343,10 @@ async function applyRefreshedData(status) {
       for (const slug of loadedSlugs) { try { await loadCategory(slug); } catch (e) {} }
     }
 
-    const page = (typeof activePage === 'function') ? activePage() : 'overview';
-    if (page === 'overview') {
-      if (typeof refreshOverviewChart === 'function') await refreshOverviewChart();
-    } else if (typeof PAGES !== 'undefined') {
-      const p = PAGES.find(x => x.id === page);
-      if (p && p.load) await p.load();
-      // Nothing above touched the hidden Futures tab, whose chart is now drawn from contract
-      // objects this reload discarded. Flag it so switchPage() re-establishes it on return
-      // instead of silently showing pre-refresh bars.
-      _overviewDataDirty = true;
-    }
-    // The two strength heatmaps live on different tabs (Futures Strength at the bottom
-    // of the overview tab, FX Strength on the forex tab), but both read the freshly
-    // reloaded screenerData. The page branch above only repaints the ACTIVE tab, so the
-    // hidden tab's heatmap would keep showing pre-refresh signals. Re-render BOTH here
-    // (idempotent pure DOM writes; each self-bails if its section/data is missing) so
-    // neither goes stale after a refresh that completed while the other tab was open.
-    if (typeof renderFuturesHeat === 'function') { try { renderFuturesHeat(); } catch (e) {} }
-    if (typeof renderFxSection === 'function' && screenerData) { try { renderFxSection(); } catch (e) {} }
-    if (typeof renderWatchlist === 'function') renderWatchlist();
-    // Re-point the live overlay at the board it now draws. A refresh IS a change of the drawn
-    // symbol — the continuous series' settled contract is re-stamped and the front month can
-    // roll — so by the rule in live.js it owes a restartLiveLayer(). Only some surfaces got one:
-    // the reload calls each tab's own load hook, and those restart the layer themselves
-    // (selectCurveContract, setBigChartContractMode, openSmt, applyScreenerView) — but the
-    // Futures tab's CONTINUOUS branch repaints through repaintOverviewThemed(), which only
-    // draws. Measured on 2026-09-19 across one refresh in that branch: zero startLiveLayer, zero
-    // ticks afterwards, and the repaint spliced the quote cached 90 s earlier. The candle then
-    // sat there until something else restarted the layer — a market click or a browser reload,
-    // which is how it was reported. Two halves of startLiveLayer() are what close it: it fetches
-    // a quote at once, and _liveForceRepaint makes that first tick repaint even when the price
-    // came back UNCHANGED (the plain `changed` guard skips it, and on a closed session the next
-    // unforced tick is 5 minutes out). It sits here rather than in that one branch so the
-    // guarantee is surface-independent: a tab added to _liveLayerPage() later gets it for free.
-    // The surfaces that DO restart themselves collapse into this one: two startLiveLayer() calls
-    // milliseconds apart, the second cancelling the first's still-pending kick — one fetch, one
-    // repaint, measured. Ordering matters and is why this is last: the layer must resolve its
-    // symbol from a chart already on screen (same note in bigchart.js selectBigChartMarket).
-    if (typeof restartLiveLayer === 'function') restartLiveLayer();
+    await repaintReloadedData();
     // Re-attach the leads and nexts the swap just discarded, from the server cache the
     // refresh's fronts phase filled. Background, not awaited; no-op in card mode.
     if (typeof bootReattachFronts === 'function') bootReattachFronts();
-    // Remember what the page now shows so the heartbeat won't reload the same data again.
-    // The status's own stamp, not the reloaded config's: if yet another run landed while this
-    // reload was in progress, the next poll then still sees it as newer.
-    _appliedGenDate = (window.__CONFIG__ && window.__CONFIG__.genDate) || _appliedGenDate;
-    _appliedDataVersion = (status && status.data_version)
-      || (window.__CONFIG__ && window.__CONFIG__.dataVersion) || _appliedDataVersion;
   } catch (e) {
     console.warn('in-place reload after refresh failed', e);
   }

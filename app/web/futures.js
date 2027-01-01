@@ -246,6 +246,7 @@ async function switchCommodity(key) {
   currentKey = key;
   _overviewMarketDirty = false;   // this tab is drawing that market now (see setActiveMarket)
   try { localStorage.setItem(LAST_MARKET_KEY, key); } catch (e) {}
+  reportActiveMarkets();
   const meta = INDEX[key];
   if (!meta) return;
   renderWatchlist();
@@ -357,12 +358,19 @@ function futuresSetupChip(item) {
 // as in the Screener's Setup column: 2/3 means two agree and the third is NEUTRAL. Counting the
 // aligned signals here instead called a two-against-one market "2/3" on 12 of 39 markets that the
 // Screener shows without a setup. A click opens the market's Screener row, where the key is.
-// Futures and the Charts tab share one selected market, so both slots follow it.
+// Futures and the Charts tab share one selected market, so both slots follow it. Until this market's
+// signals are final (signals.js) the slot says so instead; a score from another session is dated.
 function renderChartSetup(slotId, key) {
   const el = document.getElementById(slotId);
   if (!el) return;
   const r = (Array.isArray(screenerData) && key) ? screenerData.find(x => x && x.key === key) : null;
   if (!r) { el.innerHTML = ''; return; }
+  if (!marketSignalsReady(key)) {
+    el.innerHTML = signalsGate().state === 'failed' ? ''
+      : '<span class="chart-setup pending" title="The setup is shown once the running update has checked this market."><span class="cs-dots" aria-hidden="true">'
+        + '<i class="cs-sig off">–</i>'.repeat(3) + '</span>Checking…</span>';
+    return;
+  }
   const score = setupScore(r), n = Math.abs(score);
   const up = screenerAlignedCount(r, 'bullish'), down = screenerAlignedCount(r, 'bearish');
   // Shape as well as colour: an arrow for the side a signal is on, a dash for neutral.
@@ -376,9 +384,10 @@ function renderChartSetup(slotId, key) {
   const said = n === 3 ? `all three signals ${score > 0 ? 'bullish' : 'bearish'}`
     : n === 2 ? `two signals ${score > 0 ? 'bullish' : 'bearish'}, one neutral`
     : up && down ? 'signals disagree, no setup' : 'no setup, fewer than two signals agree';
-  const full = `${r.display_name}: ${said} (${sigText}). Opens its Screener row.`;
+  const day = signalDayNote(r);
+  const full = `${r.display_name}${day ? ' as of ' + day : ''}: ${said} (${sigText}). Opens its Screener row.`;
   el.innerHTML = `<button type="button" class="chart-setup ${cls}" onclick="openScreenerRow('${r.key}')" title="${esc(full)}" aria-label="${esc(full)}">`
-    + `<span class="cs-dots" aria-hidden="true">${dots}</span>${label}</button>`;
+    + `<span class="cs-dots" aria-hidden="true">${dots}</span>${label}${day ? `<span class="cs-day">${day}</span>` : ''}</button>`;
 }
 
 function renderFuturesHeat() {
@@ -390,17 +399,34 @@ function renderFuturesHeat() {
   renderChartSetup('bigchartSetup', currentKey);
   if (!Array.isArray(screenerData) || !screenerData.length) { el.hidden = true; el.innerHTML = ''; refitOverviewChart(); return; }
 
-  const setups = screenerData
+  const label = '<span class="setup-strip-label">Futures at 3/3</span>';
+  const gate = signalsGate();
+  if (gate.state !== 'ready') {
+    el.hidden = false;
+    el.innerHTML = label + (gate.state === 'failed'
+      ? '<span class="setup-strip-empty">The last update did not finish</span>' + SIGNALS_RETRY_HTML
+      : signalsBarHtml());
+    refitOverviewChart();
+    return;
+  }
+
+  const atThree = screenerData
     .filter(Boolean)
     .map(r => ({ row: r, setup: screenerSetup(r) }))
     .filter(item => item.setup && item.setup.count === 3);
   const byName = (a, b) => a.row.display_name.localeCompare(b.row.display_name);
+  // A market still missing the board's session is no setup of today; it is named, not listed.
+  const setups = atThree.filter(s => !signalRowBehind(s.row));
+  const late = atThree.filter(s => signalRowBehind(s.row)).sort(byName);
   const bullish = setups.filter(s => s.setup.dir === 'bullish').sort(byName);
   const bearish = setups.filter(s => s.setup.dir === 'bearish').sort(byName);
 
   el.hidden = false;
-  el.innerHTML = '<span class="setup-strip-label">Futures at 3/3</span>'
-    + ([...bullish, ...bearish].map(futuresSetupChip).join('') || '<span class="setup-strip-empty">None today</span>')
-    + '<span class="setup-strip-note">All three signals agree</span>';
+  const day = iso => fmtSettleDay(parseBoardDay(iso));
+  const note = [gate.behind ? `As of ${day(gate.day)}` : 'All three signals agree']
+    .concat(late.length ? `${late.map(s => s.row.display_name).join(', ')}: ${day(gate.day)} not in yet` : []);
+  el.innerHTML = label
+    + ([...bullish, ...bearish].map(futuresSetupChip).join('') || `<span class="setup-strip-empty">${gate.behind ? 'None' : 'None today'}</span>`)
+    + `<span class="setup-strip-note${gate.behind ? ' behind' : ''}">${esc(note.join(' · '))}</span>`;
   refitOverviewChart();   // the strip sits above the chart: appearing or wrapping, it moves the chart down
 }

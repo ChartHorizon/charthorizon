@@ -132,7 +132,7 @@ YF_VOLUME_SUSPECT_RECENT_DAYS = 420
 # platinum rejected a clean 20-year fetch every night from 2026-06-12 on and froze --
 # JSON and SQLite archive alike -- while data_quality still reported it as "ok".
 YF_HISTORY_GAP_WINDOW_DAYS = 1095   # 3 years
-YF_EOD_BOARD_SETTLE_MIN_RATIO = 0.5    # a market's final bar fixes the board-wide settled date only if its volume is >= this fraction of its recent norm
+YF_EOD_BOARD_SETTLE_MIN_RATIO = 0.5    # on the settle evening, a market's new bar fixes the board-wide settled date only if its volume is >= this fraction of its recent norm; sessions before today always count
 YF_LIQUID_CONTINUOUS_LOOKBACK_MONTHS = 12  # 12M covers the volume-led 6M/12M views; older single contracts are delisted at Yahoo, so the continuous fallback fills the rest (roll markers come from the expiry calendar)
 YF_LIQUID_CONTINUOUS_FORWARD_MONTHS = 18
 YF_LIQUID_CONTINUOUS_EMPTY_STOP = 24  # generous: don't let a block of missing old expiries abort the chain

@@ -213,11 +213,11 @@ header {
 }
 .header-refresh .wlr-btn { display:inline-flex; align-items:center; justify-content:center; flex:none; width:30px; height:30px; padding:0; border-radius:50%; }   /* a circle on the header's centre line, like its neighbours */
 .header-refresh .wlr-btn .line-icon { margin:0; width:15px; height:15px; }
-/* Bar and count stand under the label only while a run is on; out of the flow, so the button does
+/* Bar and count stand under the label while a run is on and for the moment after it; out of the flow, so the button does
    not move when they appear. */
 .header-refresh .wlr-track { position:absolute; left:37px; right:0; top:15px; height:4px; margin:0; }
 .header-refresh .wlr-sub { position:absolute; left:37px; top:21px; font-size:0.625rem; line-height:1.1; margin:0; min-height:0; white-space:nowrap; }
-.header-refresh.is-running .wlr-label, .header-refresh.is-error .wlr-label { transform:translateY(-9px); }
+.header-refresh.is-running .wlr-label, .header-refresh.is-done .wlr-label, .header-refresh.is-error .wlr-label { transform:translateY(-9px); }
 .x-link {
   display:inline-flex; align-items:center; justify-content:center;
   width:30px; height:30px; border-radius:50%;
@@ -431,11 +431,24 @@ body.card-mode .support-link { display:none; }   /* never in card exports */
 
 /* 3/3 chips: the Futures tab's strip (renderFuturesHeat) and the Weekly Outlook's summary
    (renderWeeklyOutlook). Direction by colour and by arrow. */
-.setup-strip { display:flex; align-items:center; flex-wrap:wrap; gap:0.45rem 0.55rem; margin-bottom:1rem; }
+.setup-strip { display:flex; align-items:center; flex-wrap:wrap; gap:0.45rem 0.55rem; min-height:26px; margin-bottom:1rem; }   /* a chip's height: the chart below stays put when the bar gives way to the result */
+.setup-strip .screener-btn { height:26px; }
 .setup-strip[hidden], .wk-summary[hidden] { display:none; }
 .setup-strip-label { font-size:0.75rem; font-weight:700; color:var(--text); margin-right:0.15rem; }
 .setup-strip-empty { font-size:0.75rem; color:var(--muted); }
 .setup-strip-note { font-size:0.6875rem; color:var(--muted); margin-left:auto; }
+.setup-strip-note.behind, .sig-note b { color:var(--text); font-weight:600; }
+/* Signals held back while an update can still change them (signals.js): a bar with its progress. */
+.sig-wait { display:inline-flex; align-items:center; gap:0.6rem; min-width:0; }
+.sig-track { flex:none; width:180px; height:6px; border-radius:3px; background:var(--surface3); overflow:hidden; }
+.sig-fill { display:block; height:100%; background:var(--accent); border-radius:3px; transition:width 0.4s ease; }
+.sig-wait-text { font-size:0.75rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+.sig-panel { display:flex; flex-direction:column; align-items:center; gap:0.8rem; padding:3.2rem 1rem; text-align:center; font-size:0.8125rem; color:var(--muted); }
+.sig-panel b { font-size:0.9375rem; color:var(--text); }
+.sig-panel .sig-wait { flex-direction:column; gap:0.5rem; }
+.sig-panel .sig-track { width:min(320px, 70vw); }
+.sig-note { display:flex; align-items:center; justify-content:space-between; gap:0.8rem; flex-wrap:wrap; margin-bottom:0.8rem; padding:0.5rem 0.8rem; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--surface2); font-size:0.75rem; color:var(--muted); }
+.row-day { margin-left:0.5rem; padding:1px 6px; border:1px solid var(--border2); border-radius:20px; font-size:0.6875rem; font-weight:600; color:var(--text2); white-space:nowrap; }
 .setup-chip { font-family:var(--font-body); font-size:0.75rem; font-weight:600; padding:4px 11px; border-radius:20px; border:1px solid var(--border2); background:var(--surface); color:var(--text); cursor:pointer; transition:border-color 0.14s; }
 .setup-chip.bull { color:var(--up-text); background:var(--up-soft); border-color:var(--up-ring); }
 .setup-chip.bear { color:var(--down-text); background:var(--down-soft); border-color:var(--down-ring); }
@@ -537,6 +550,10 @@ body.card-mode .support-link { display:none; }   /* never in card exports */
 .fx-neutral-row .fx-chip { padding:3px 8px; font-size:0.6875rem; }
 .fx-chip { font-family:var(--font-body); font-size:0.75rem; font-weight:600; padding:5px 11px; border-radius:8px; border:1px solid var(--fx-chip-border,var(--border2)); background:var(--fx-chip-bg,var(--surface)); color:var(--fx-chip-color,var(--neutral)); cursor:pointer; transition:all 0.14s; }
 .fx-chip b { font-variant-numeric:tabular-nums; }
+/* a weak season, hatched as on the Seasonals tab: rising lines bullish, falling ones bearish */
+.fx-weak { display:inline-block; width:16px; height:11px; margin-left:6px; vertical-align:-1px; border:1px solid var(--up); border-radius:2px; background:repeating-linear-gradient(135deg, var(--up) 0 1px, transparent 1px 4px) var(--surface); }
+.fx-weak.bear { border-color:var(--down); background:repeating-linear-gradient(45deg, var(--down) 0 1px, transparent 1px 4px) var(--surface); }
+.fx-filter-line .fx-weak { margin:0 2px 0 0; }
 .fx-chip:hover { border-color:var(--accent-ring); color:var(--text); }
 .fx-chip.bull { background:var(--accent2-light); color:var(--up-text); border-color:var(--up-ring); }
 .fx-chip.bear { background:var(--danger-light); color:var(--down-text); border-color:var(--down-ring); }
@@ -709,6 +726,7 @@ aside.is-filtering .aside-section { border-top:none; padding-top:0; margin-botto
 /* Reduced-motion: freeze the two infinite progress pulses into static, still-readable
    states (the splash dots are already guarded elsewhere). */
 @media (prefers-reduced-motion: reduce) {
+  .sig-fill { transition:none; }
   .watchlist-refresh.indeterminate .wlr-fill { animation:none; margin-left:0; }
   .wk-live-pending-dot { animation:none; opacity:1; }
 }
@@ -819,6 +837,9 @@ main { padding:1.5rem 1.8rem; overflow-y:auto; min-width:0; }
 .chart-setup.bull { color:var(--up-text); background:var(--up-soft); border-color:var(--up-ring); }
 .chart-setup.bear { color:var(--down-text); background:var(--down-soft); border-color:var(--down-ring); }
 .chart-setup:hover { border-color:var(--accent); }
+.chart-setup.pending { cursor:default; border-style:dashed; }
+.chart-setup.pending:hover { border-color:var(--border2); }
+.cs-day { font-weight:500; opacity:0.85; }
 .cs-dots { display:inline-flex; gap:3px; }
 /* Trading hours (sessions.js): state and countdown, the elapsed share of it, then from when to when.
    Green while open, neutral while closed: red is a bearish signal on this board. The box needs a head

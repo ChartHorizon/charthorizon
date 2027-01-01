@@ -1434,6 +1434,20 @@ def _screener_cot_hedge_position(cot_series, days=182):
     return round((window[-1] - lo) / (hi - lo), 4)
 
 
+def _fresh_spread_point(spread_series, as_of):
+    """The spread's last point while the structure signal may be read from it, else None: it has to
+    keep up with the market's own latest price date (SPREAD_SIGNAL_MAX_LAG_DAYS)."""
+    last_point = next((row for row in reversed(spread_series or [])
+                       if row and row.get("spread") is not None), None)
+    if last_point is None:
+        return None
+    spread_day = _coerce_iso_date(str(last_point.get("date"))[:10])
+    ref_day = _coerce_iso_date(str(as_of)[:10]) if as_of else None
+    fresh = (spread_day is not None and ref_day is not None
+             and (ref_day - spread_day).days <= SPREAD_SIGNAL_MAX_LAG_DAYS)
+    return last_point if fresh else None
+
+
 def _screener_structure_signal(contracts, spread_series=None, as_of=None):
     """Term structure: premium (backwardation) when the front trades over the next month.
 
@@ -1456,18 +1470,9 @@ def _screener_structure_signal(contracts, spread_series=None, as_of=None):
     of the 3/3 filter, so the signal degrades to the next available deferred month rather
     than disappearing. Non-quoted far months carry last=None and are skipped, so no stale
     far-deferred print can leak in."""
-    last_point = None
-    for row in reversed(spread_series or []):
-        if row and row.get("spread") is not None:
-            last_point = row
-            break
-    if last_point is not None:
-        spread_day = _coerce_iso_date(str(last_point.get("date"))[:10])
-        ref_day = _coerce_iso_date(str(as_of)[:10]) if as_of else None
-        fresh = (spread_day is not None and ref_day is not None
-                 and (ref_day - spread_day).days <= SPREAD_SIGNAL_MAX_LAG_DAYS)
-        if fresh:
-            return "premium" if float(last_point["spread"]) > 0 else "discount"
+    point = _fresh_spread_point(spread_series, as_of)
+    if point is not None:
+        return "premium" if float(point["spread"]) > 0 else "discount"
 
     if not contracts:
         return None
@@ -1514,6 +1519,7 @@ def build_screener_summary(by_cat, seasonal_curves=None):
             # measures the calendar spread's lag against (see _screener_structure_signal).
             history = cc.get("history") or []
             latest_bar_date = history[-1].get("date") if history else None
+            spread_point = _fresh_spread_point(mk.get("calendar_spread_series"), latest_bar_date)
             row = {
                 "key": key,
                 "display_name": mk.get("display_name"),
@@ -1558,6 +1564,11 @@ def build_screener_summary(by_cat, seasonal_curves=None):
                 # score reads `seasonal`, which is neutral on these days.
                 "seasonal_days_weak": _seasonal_days_string(weak) if weak else None,
                 "seasonal_weak": _seasonal_weak_today(weak),
+                # The session the term structure was read from, the one signal that moves with every
+                # settle. Behind the board's session, the page dates the row and does not list the
+                # market at 3/3 (web/signals.js). Not the price history's day: =F can lag the single
+                # contracts the spread is built from.
+                "as_of": (spread_point or {}).get("date") or latest_bar_date,
             }
             row["score"] = screener_score(row)
             out.append(row)
@@ -1574,10 +1585,11 @@ def build_screener_summary(by_cat, seasonal_curves=None):
 # to 2/3.
 #
 # Two properties that have to hold:
-#   1. It MERGES. The reconstruction below reaches exactly as far back as the market's
-#      calendar-spread series, which is trimmed on every refresh — so a rebuild from
-#      scratch silently forgets every period older than that window (orange juice's May
-#      period went that way). See merge_three_three_periods.
+#   1. It MERGES. The reconstruction below reaches as far back as the market's
+#      calendar-spread series, which starts over at every roll, and the spread archive
+#      behind it, which began in autumn 2026 — so a rebuild from scratch silently forgets
+#      every period older than that (orange juice's May period went that way). See
+#      merge_three_three_periods.
 #   2. It closes an open period today's screener refutes. An open period means "still
 #      running", and a market that reads 2/3 now positively is not.
 
@@ -1602,12 +1614,48 @@ def _three_three_seasonal_at(seq, iso):
     return "bullish" if v == 1 else "bearish" if v == -1 else "neutral"
 
 
+# A hole in the spread readings that still counts as one stretch: Friday to the Monday after
+# next, one trading week without a reading. A new front month's own next month can be listed a
+# few sessions after the roll (the 5Y note, 2026-11-25 to 12-01).
+THREE_THREE_MAX_HOLE_DAYS = 10
+
+
+def _three_three_spreads(mk, archive=None):
+    """{iso day: spread of the pair that was front/next on that day}, as far back as the
+    readings go without a longer hole than THREE_THREE_MAX_HOLE_DAYS.
+
+    The market's calendar_spread_series is the pair trading today and starts over at every
+    roll, so on its own it starts a setup that is older than its contract on the roll day.
+    `archive` (eod_store.read_spread_history) holds the front pair of the days before. It also
+    decides on a day where the series names another pair: once an expired month is purged, the
+    series reads today's pair as the front of days on which it was not. Where both name the
+    same pair, the series is the newer reading and the one the pane draws."""
+    def pair(r):
+        return r.get("front_contract"), r.get("next_contract")
+    series = {str(r["date"])[:10]: r for r in (mk.get("calendar_spread_series") or [])
+              if r.get("spread") is not None}
+    if not series:
+        return {}
+    rows, last = dict(series), max(series)
+    for r in archive or []:
+        day = str(r["date"])[:10]
+        if r.get("spread") is None or day > last:
+            continue
+        if day not in series or pair(series[day]) != pair(r):
+            rows[day] = r
+    days = sorted(rows)
+    start = len(days) - 1
+    while start > 0 and (date.fromisoformat(days[start]) - date.fromisoformat(days[start - 1])
+                         ).days <= THREE_THREE_MAX_HOLE_DAYS:
+        start -= 1
+    return {d: rows[d]["spread"] for d in days[start:]}
+
+
 def _three_three_at(seq, spread_by_date, cot_series, iso):
     """The alignment on a PAST day. The live `score` in screener.json only speaks for
     today, so the three signals are reconstructed for `iso` and sent through the same
-    screener_score rule. Structure is the sign of that day's calendar spread — the
-    volume-led front/next pair the chart pane draws, so the band cannot disagree with the
-    line it sits behind."""
+    screener_score rule. Structure is the sign of that day's calendar spread, measured on
+    the volume-led front/next pair of that day (_three_three_spreads)."""
     if iso not in spread_by_date:
         return None
     cot_slice = [r for r in cot_series if str(r.get("date"))[:10] <= iso]
@@ -1619,16 +1667,15 @@ def _three_three_at(seq, spread_by_date, cot_series, iso):
     return "bullish" if score == 3 else "bearish" if score == -3 else None
 
 
-def build_three_three_periods(mk, curves=None):
-    """Reconstruct the market's 3/3 periods [{direction, start, end}] over its calendar-
-    spread window (end=None = still open). Seasonal is the only forward-predictable
-    signal; the spread series is what bounds the reach backwards."""
+def build_three_three_periods(mk, curves=None, archive=None):
+    """Reconstruct the market's 3/3 periods [{direction, start, end}] over the days whose
+    term structure is known (end=None = still open): its calendar-spread series and, before
+    the last roll, the `archive` rows (_three_three_spreads). Seasonal is the only
+    forward-predictable signal; the spread is what bounds the reach backwards."""
     seq = _three_three_seasonal_sequence(mk, curves)
     if seq is None:
         return []
-    spread_by_date = {str(r["date"])[:10]: r["spread"]
-                      for r in (mk.get("calendar_spread_series") or [])
-                      if r.get("spread") is not None}
+    spread_by_date = _three_three_spreads(mk, archive)
     dates = sorted(spread_by_date)
     if not dates:
         return []
@@ -1664,12 +1711,10 @@ def seasonal_runway(mk, today=None, curves=None):
             "direction": cur}
 
 
-def _spread_window_start(mk):
-    """First priced day of the calendar-spread series — the earliest day
-    build_three_three_periods can speak about. None when there is no series at all."""
-    dates = [str(r["date"])[:10] for r in (mk.get("calendar_spread_series") or [])
-             if r.get("spread") is not None]
-    return min(dates) if dates else None
+def _spread_window_start(mk, archive=None):
+    """The earliest day build_three_three_periods can speak about. None when the market has
+    no calendar-spread series at all."""
+    return min(_three_three_spreads(mk, archive), default=None)
 
 
 def merge_three_three_periods(previous, fresh, window_start):
@@ -1683,9 +1728,10 @@ def merge_three_three_periods(previous, fresh, window_start):
 
     A period that runs across `window_start` comes back as two halves meeting there -- the
     stored one clipped, the fresh one starting -- and they are joined again: the Weekly
-    Outlook draws every period end as a drop to 2/3 and every start as an entry. The window
-    starts over at every roll, so this hit any setup older than its contract (coffee across
-    its 2026-11-09 roll read "Active 10d since Nov 09" over a drop marker). Two periods of
+    Outlook draws every period end as a drop to 2/3 and every start as an entry. Without the
+    spread archive the window starts over at every roll, so this hit any setup older than its
+    contract (coffee across its 2026-11-09 roll read "Active 10d since Nov 09" over a drop
+    marker). Two periods of
     one direction meeting on the same day are always one, so a seam an earlier run stored
     heals too. A turn is never joined.
 
@@ -1716,7 +1762,7 @@ def merge_three_three_periods(previous, fresh, window_start):
 
 
 def build_three_three_log(by_cat, screener_rows, previous=None, today=None,
-                          seasonal_curves=None):
+                          seasonal_curves=None, spread_archive=None):
     """{key: {active, periods, runway?}} for every market that has a 3/3 period to show.
 
     `previous` is the log as it stands on disk (see merge_three_three_periods) and
@@ -1724,9 +1770,12 @@ def build_three_three_log(by_cat, screener_rows, previous=None, today=None,
     today, which both opens a period the reconstruction cannot reach (a market with no
     usable spread history is 3/3 from today) and closes one it refutes. `seasonal_curves`
     is the map build_screener_summary was given (seasonal_curves_by_market); a market it
-    does not name builds its own curves.
+    does not name builds its own curves. `spread_archive` is {key: the market's archived
+    front/next spreads}, which carries the reconstruction back across the last roll; a market
+    it does not name is read from its calendar-spread series alone.
     """
     seasonal_curves = seasonal_curves or {}
+    spread_archive = spread_archive or {}
     previous = previous or {}
     today = today or date.today().isoformat()
     scores = {r.get("key"): r.get("score") for r in (screener_rows or [])}
@@ -1734,10 +1783,11 @@ def build_three_three_log(by_cat, screener_rows, previous=None, today=None,
     for payload in by_cat.values():
         for key, mk in payload.items():
             curves = seasonal_curves.get(key)
+            archive = spread_archive.get(key)
             periods = merge_three_three_periods(
                 (previous.get(key) or {}).get("periods") or [],
-                build_three_three_periods(mk, curves),
-                _spread_window_start(mk))
+                build_three_three_periods(mk, curves, archive),
+                _spread_window_start(mk, archive))
             score = scores.get(key)
             cur_dir = "bullish" if score == 3 else "bearish" if score == -3 else None
             last = periods[-1] if periods else None

@@ -21,7 +21,7 @@
   document.documentElement.setAttribute('data-theme', dark?'dark':'light');
 }catch(e){document.documentElement.setAttribute('data-theme','light');}})();
 </script>
-<link rel="stylesheet" href="web/styles.css?v=82">
+<link rel="stylesheet" href="web/styles.css?v=85">
 </head>
 <body>
 <!-- First Tab stop: past the header and the 39-market sidebar into the open tab (skipToContent, core.js). -->
@@ -298,6 +298,7 @@
       <button type="button" class="screener-view-tab on" data-view="daily" onclick="setScreenerView('daily')">Daily Outlook</button>
       <button type="button" class="screener-view-tab" data-view="weekly" onclick="setScreenerView('weekly')">Weekly Outlook</button>
     </div>
+    <div id="screenerSignals"></div>
     <div id="screenerDaily">
       <div class="screener-filters" id="screenerFilterBar"></div>
       <div class="screener-actions">
@@ -557,24 +558,25 @@
 </footer>
 
 <script src="ff_data/config.js"></script>
-<script src="web/core.js?v=51"></script>
+<script src="web/core.js?v=54"></script>
 <script src="web/indicators.js?v=4"></script>
-<script src="web/chart.js?v=72"></script>
+<script src="web/chart.js?v=75"></script>
 <script src="web/sessions.js?v=1"></script>
-<script src="web/futures.js?v=16"></script>
-<script src="web/seasonals.js?v=24"></script>
-<script src="web/screener.js?v=49"></script>
-<script src="web/forex.js?v=15"></script>
-<script src="web/smt.js?v=21"></script>
+<script src="web/signals.js?v=2"></script>
+<script src="web/futures.js?v=19"></script>
+<script src="web/seasonals.js?v=25"></script>
+<script src="web/screener.js?v=51"></script>
+<script src="web/forex.js?v=17"></script>
+<script src="web/smt.js?v=23"></script>
 <script src="web/tools.js?v=4"></script>
-<script src="web/refresh.js?v=9"></script>
+<script src="web/refresh.js?v=12"></script>
 <script src="web/live.js?v=9"></script>
 <script src="web/bigchart.js?v=32"></script>
 <script src="web/draw.js?v=34"></script>
 <script src="web/settings.js?v=22"></script>
 <script src="web/disclaimer.js?v=1"></script>
 <script src="web/update.js?v=2"></script>
-<script src="web/boot.js?v=23"></script>
+<script src="web/boot.js?v=25"></script>
 
 </body>
 </html>

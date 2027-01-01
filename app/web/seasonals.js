@@ -168,7 +168,7 @@ function seasonalHowToHtml(curves) {
 const SEASONAL_DAY_DIR = { '+': 1, '-': -1, u: 0.5, d: -0.5 };
 
 // One switch for every place a weak season shows: the curve chart and the timeline (both read
-// seasonalAllDays) and the Screener's "(weak)" badge (weakSeason). On unless switched off.
+// seasonalAllDays), the Screener's "(weak)" badge and the mark on the Forex tab (both weakSeason). On unless switched off.
 const SEASONAL_WEAK_KEY = 'charthorizon.weakSeasons.v1';   // 'off' | absent = shown
 function weakSeasonsShown() {
   try { return localStorage.getItem(SEASONAL_WEAK_KEY) !== 'off'; } catch (e) { return true; }
